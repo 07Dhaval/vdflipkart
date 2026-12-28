@@ -133,7 +133,7 @@ function HomePage({products}){
       </div>})}
     </div>
     <section className="fk-banner"><div className="fk-banner-stars"/><div className="fk-banner-copy"><span>THE BIG</span><strong>BILLION</strong><b>DAYS</b></div><h2>Sale is Live</h2><button type="button">Shop Now</button><div className="fk-banner-bank"><b>HDFC BANK</b><span>10% Instant Discount<br/><small>On Debit/Credit Cards &amp; EASYEMI</small></span></div></section>
-    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {countdown}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.slice(0,12).map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
+    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {countdown}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
   </main>
 }
 function ProductPage({products,cart,onAdd}){
