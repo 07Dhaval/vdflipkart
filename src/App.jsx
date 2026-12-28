@@ -13,6 +13,85 @@ function Img({src,alt,className='',...props}){
   return safeImage(src)&&!failed ? <img {...props} className={className} src={src} alt={alt} onError={()=>setFailed(true)}/> : <div className={`image-fallback ${className}`} role="img" aria-label={`${alt} — image unavailable`}><ImageOff size={32} strokeWidth={1.5}/></div>;
 }
 function Price({product}){ const off=discount(product);return <div className="price-row"><strong>{money(product.price)}</strong>{off>0&&<><del>{money(product.originalPrice)}</del><span className="discount">{off}% off</span></>}</div> }
+const productReviewsKey=id=>`vd-market.product-reviews.v1.${id}`;
+const isProductReview=review=>review&&typeof review.text==='string'&&Number.isInteger(Number(review.rating))&&Number(review.rating)>=1&&Number(review.rating)<=5;
+const validProductReviews=reviews=>Array.isArray(reviews)?reviews.filter(isProductReview):[];
+function readProductReviews(id){
+  try{
+    const stored=JSON.parse(localStorage.getItem(productReviewsKey(id))||'[]');
+    return validProductReviews(stored);
+  }catch{return []}
+}
+function ProductRatingBadge({productId}){
+  const [reviews,setReviews]=useState(()=>readProductReviews(productId));
+  useEffect(()=>{
+    const sync=event=>{if(event.detail?.productId===productId)setReviews(validProductReviews(event.detail.reviews))};
+    window.addEventListener('vd-market:reviews-updated',sync);
+    return()=>window.removeEventListener('vd-market:reviews-updated',sync);
+  },[productId]);
+  if(!reviews.length)return <span className="fk-rating-empty">No ratings yet</span>;
+  const average=reviews.reduce((sum,review)=>sum+Number(review.rating),0)/reviews.length;
+  return <><b>{average.toFixed(1)} ★</b><span>{reviews.length} {reviews.length===1?'Rating':'Ratings'}</span></>;
+}
+function ProductReviews({product}){
+  return <ProductReviewsForItem key={product.id} product={product}/>;
+}
+function ProductReviewsForItem({product}){
+  const [savedReviews,setReviews]=usePersist(productReviewsKey(product.id),[]);
+  const reviews=validProductReviews(savedReviews);
+  const [rating,setRating]=useState('5');
+  const [reviewer,setReviewer]=useState('');
+  const [reviewText,setReviewText]=useState('');
+  const [error,setError]=useState('');
+  const reviewCount=reviews.length;
+  const average=reviewCount?reviews.reduce((sum,review)=>sum+Number(review.rating),0)/reviewCount:0;
+  const ratingCounts=[5,4,3,2,1].map(value=>({value,count:reviews.filter(review=>Number(review.rating)===value).length}));
+  function submitReview(event){
+    event.preventDefault();
+    const text=reviewText.trim();
+    if(!text){setError('Write a few words before submitting your review.');return}
+    const nextReviews=[{
+      id:`${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      name:reviewer.trim()||'Customer',
+      rating:Number(rating),
+      text,
+      createdAt:new Date().toISOString(),
+    },...reviews];
+    setReviews(nextReviews);
+    window.dispatchEvent(new CustomEvent('vd-market:reviews-updated',{detail:{productId:product.id,reviews:nextReviews}}));
+    setReviewer('');
+    setReviewText('');
+    setRating('5');
+    setError('');
+  }
+  return <section className="fk-reviews" id="ratings-reviews">
+    <header><h2>Ratings &amp; Reviews</h2><p>Ratings are based on reviews submitted in this browser. Purchases are not verified.</p></header>
+    <div className="fk-review-overview">
+      <div className="fk-review-average"><strong>{reviewCount?average.toFixed(1):'—'}</strong><span>★</span><small>{reviewCount} {reviewCount===1?'Rating':'Ratings'} &amp; Reviews</small></div>
+      <div className="fk-rating-breakdown">{ratingCounts.map(({value,count})=><div key={value}><span>{value} ★</span><span className="fk-rating-track"><i style={{width:reviewCount?`${count/reviewCount*100}%`:'0%'}}/></span><small>{count}</small></div>)}</div>
+      <form className="fk-review-form" onSubmit={submitReview}>
+        <h3>Write a review</h3>
+        <label>Your rating<select value={rating} onChange={event=>setRating(event.target.value)}>{[5,4,3,2,1].map(value=><option key={value} value={value}>{value} star{value===1?'':'s'}</option>)}</select></label>
+        <label>Name (optional)<input value={reviewer} maxLength={60} onChange={event=>setReviewer(event.target.value)}/></label>
+        <label>Your review<textarea value={reviewText} maxLength={1000} rows={4} required onChange={event=>setReviewText(event.target.value)}/></label>
+        {error&&<p className="fk-review-error" role="alert">{error}</p>}
+        <button type="submit">Submit review</button>
+      </form>
+    </div>
+    <div className="fk-review-list">
+      {!reviewCount?<p className="fk-review-empty">No customer reviews yet. Be the first to share your feedback.</p>:reviews.map((review,index)=>{
+        const date=review.createdAt?new Date(review.createdAt):null;
+        const dateLabel=date&&!Number.isNaN(date.getTime())?date.toLocaleDateString():'';
+        const headline={5:'Excellent',4:'Very Good',3:'Good',2:'Could be better',1:'Needs improvement'}[Number(review.rating)];
+        return <article className="fk-review-card" key={review.id||`${product.id}-${index}`}>
+          <div className="fk-review-card-heading"><span>{Number(review.rating)} ★</span><strong>{headline}</strong></div>
+          <p>{review.text}</p>
+          <div className="fk-review-meta"><strong>{review.name||'Customer'}</strong>{dateLabel&&<span>{dateLabel}</span>}</div>
+        </article>
+      })}
+    </div>
+  </section>
+}
 function Header({count,detail=false}){
   return <header className="fk-header">
     <div className="fk-header-top">
@@ -70,7 +149,7 @@ const flipCategories = [
   ['Toys & Baby','toys'],['Furniture','furniture'],['Flights & Hotel','travel'],['Sports','sports'],
   ['Nutrition & more','nutrition'],['Insurance','insurance'],['Gift Cards','gift']
 ];
-function ProductCard({product,index}){const off=discount(product);return <Link to={`/product-details/${product.id}?r=4.5&r1=8145`} className="fk-product-card"><div className="fk-product-image"><Img src={product.image} alt={product.title}/></div><div className="fk-product-info"><h3>{product.title}</h3><div className="fk-off"><span>{off}% Off</span><del>{money(product.originalPrice)}</del></div><div className="fk-price"><strong>{money(product.price)}</strong><span className="fk-assured">◆</span></div><div className="fk-rating"><b>{(4.5+(index%4)*0.1).toFixed(1)}★</b><span>{Math.floor(7600+index*117)} Ratings</span></div><small>Free delivery in Two Days</small></div></Link>}
+function ProductCard({product}){const off=discount(product);return <Link to={`/product-details/${product.id}`} className="fk-product-card"><div className="fk-product-image"><Img src={product.image} alt={product.title}/></div><div className="fk-product-info"><h3>{product.title}</h3><div className="fk-off"><span>{off}% Off</span><del>{money(product.originalPrice)}</del></div><div className="fk-price"><strong>{money(product.price)}</strong><span className="fk-assured">◆</span></div><div className="fk-rating"><ProductRatingBadge productId={product.id}/></div><small>Free delivery in Two Days</small></div></Link>}
 function HeroCarousel({store,products}){
   const [active,setActive]=useState(0); const [hovered,setHovered]=useState(false); const [focused,setFocused]=useState(false);
   const [paused,setPaused]=useState(()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').matches||false);
@@ -135,7 +214,7 @@ function HomePage({products}){
       </div>})}
     </div>
     <section className="fk-banner"><div className="fk-banner-stars"/><div className="fk-banner-copy"><span>THE BIG</span><strong>BILLION</strong><b>DAYS</b></div><h2>Sale is Live</h2><button type="button">Shop Now</button><div className="fk-banner-bank"><b>HDFC BANK</b><span>10% Instant Discount<br/><small>On Debit/Credit Cards &amp; EASYEMI</small></span></div></section>
-    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {String(countdown.minutes).padStart(2,'0')}:{countdown.seconds}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
+    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {String(countdown.minutes).padStart(2,'0')}:{countdown.seconds}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.map(product=><ProductCard key={product.id} product={product}/>)}</div></section>
   </main>
 }
 function ProductPage({products,cart,onAdd}){
@@ -145,12 +224,14 @@ function ProductPage({products,cart,onAdd}){
   useEffect(()=>{setRailLeft(0);setRailEnd(false);if(rail.current)rail.current.scrollLeft=0},[id]);
   if(!product)return <main className="container empty"><Package size={48}/><h1>Product unavailable</h1><Link className="primary" to="/">Back to shop</Link></main>;
   const qty=cart[id]||0, available=product.stock>qty;
+  const productSpecs=Object.entries(product.specs||{}).filter(([key,value])=>key.length<=60&&String(value).length<=300);
   return <main className="fk-product-page">
     <section className="fk-product-hero"><div className="fk-stock">Only 27 Left in Stock</div><div className="fk-product-photo-wrap"><ProductGallery product={product}/></div></section>
-    <section className="fk-product-summary"><h1>{product.title}</h1><div className="fk-detail-rating"><b>4.5 ★</b><span>{8145} Ratings</span><span className="fk-assured">◆</span></div><div className="fk-detail-price"><strong>{money(product.price)}</strong><del>{money(product.originalPrice)}</del><b>{discount(product)}% off</b></div></section>
+    <section className="fk-product-summary"><h1>{product.title}</h1><div className="fk-detail-rating"><ProductRatingBadge productId={product.id}/><span className="fk-assured">◆</span></div><div className="fk-detail-price"><strong>{money(product.price)}</strong><del>{money(product.originalPrice)}</del><b>{discount(product)}% off</b></div></section>
     <div className="fk-trending">★ <span>25800 people ordered this recently</span></div><h4 className="fk-offer-count">Offer ends in <b>{offerCountdown.minutes}m {offerCountdown.seconds}s</b></h4>
     <div className="fk-delivery"><Truck size={27}/><div><strong>FREE Delivery|</strong> <span>Delivery by Wed, Dec 30</span><small>If ordered within <b>{offerCountdown.minutes}m {offerCountdown.seconds}s</b></small></div></div>
-    <section className="fk-description"><h3>Product Description</h3><table><tbody>{Object.entries(product.specs||{}).map(([k,v])=><tr key={k}><td>{k}</td><td>{v}</td></tr>)}</tbody></table><div className="fk-about"><hr/><h2>About this item</h2><ul><li>{product.description||'A quality everyday essential selected for your home.'}</li><li>Warranty: 1 year</li><li>Package Contents: 1 unit</li></ul></div></section>
+    <section className="fk-description"><div className="fk-about"><h2>About this item</h2><p>{product.title} is listed in the {product.category} category.</p>{productSpecs.length?<ul>{productSpecs.map(([key,value])=><li key={key}><strong>{key}:</strong> {value}</li>)}</ul>:<p>Product specifications have not been added yet.</p>}</div></section>
+    <ProductReviews product={product}/>
     {rec.length>0&&<section className="fk-recommended"><header><h3>You may also like</h3><div><button disabled><ChevronLeft size={17}/></button><button><ChevronRight size={17}/></button></div></header><div className="fk-recommended-track">{rec.slice(0,8).map(p=><div className="fk-recommended-card" key={p.id}><Link to={`/product-details/${p.id}`}><Img src={p.image} alt={p.title}/><span>{p.title}</span></Link><div><strong>{money(p.price)}</strong><del>{money(p.originalPrice)}</del></div><button onClick={()=>onAdd(p.id)}>Add to Cart</button></div>)}</div></section>}
     <div className="fk-detail-actions"><button type="button" onClick={()=>onAdd(product.id)}>Add to Cart</button><button type="button" onClick={()=>{if(qty===0)onAdd(product.id);navigate('/checkout')}}>Buy Now</button></div>
   </main>
