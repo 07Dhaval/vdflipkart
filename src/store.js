@@ -6,7 +6,7 @@ export function usePersist(key, initial) {
   useEffect(()=> {try {localStorage.setItem(key,JSON.stringify(value));} catch(e) {console.warn('Could not persist store data',e);}},[key,value]);
   return [value,setValue];
 }
-export const safeImage = s => typeof s==='string' && (/^(https?:\/\/|\/images\/|data:image\/(png|jpeg|webp|gif);base64,)/i.test(s)) ? s : '';
+export const safeImage = s => typeof s==='string' && (/^(https?:\/\/|\/images\/|\/category-icons\/|data:image\/(png|jpeg|webp|gif);base64,)/i.test(s)) ? s : '';
 export const readUpload = file => new Promise((resolve,reject)=>{
   if(!file || !['image/jpeg','image/png','image/webp','image/gif'].includes(file.type)) return reject(new Error('Choose a JPG, PNG, WebP or GIF image.'));
   if(file.size > 1024*1024) return reject(new Error('Keep each uploaded image under 1 MB for local storage.'));

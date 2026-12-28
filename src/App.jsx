@@ -28,9 +28,8 @@ function Header({count,detail=false}){
     <label className="fk-search"><Search size={17}/><input aria-label="Search for products" placeholder="Search for Products, Brands and More"/></label>
   </header>;
 }
-function useDealsCountdown() {
-  const duration = 30 * 60 * 1000;
-  const storageKey = 'flipkart-deals.deadline';
+function useDealsCountdown(durationMinutes=30,storageKey='flipkart-deals.deadline') {
+  const duration = durationMinutes * 60 * 1000;
   const getRemaining = deadline => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
   const [seconds,setSeconds]=useState(()=>{
     const saved=Number(localStorage.getItem(storageKey));
@@ -60,9 +59,10 @@ function useDealsCountdown() {
       window.removeEventListener('storage',sync);
     };
   },[]);
-  const minutes=String(Math.floor(seconds/60)).padStart(2,'0');
-  const secs=String(seconds%60).padStart(2,'0');
-  return `${minutes}:${secs}`;
+  return {
+    minutes:Math.floor(seconds/60),
+    seconds:String(seconds%60).padStart(2,'0'),
+  };
 }
 const flipCategories = [
   ['Categories','grid'],['Offer Zone','offer'],['Mobiles','mobile'],['Fashion','fashion'],
@@ -104,40 +104,38 @@ function ProductGallery({product}){
 }
 function HomePage({products}){
   const countdown=useDealsCountdown();
-  const iconFor = label => {
-    const p = products.find(x=>x.category===label);
-    return p?.image;
-  };
   return <main className="fk-home">
     <div className="fk-categories" aria-label="Categories">
       {flipCategories.map(([label,kind])=>{
         const imageMap={
-          grid:'/images/mixer-grinder.webp',
-          mobile:'/images/television.webp',
-          fashion:'/images/smartwatch.webp',
-          electronics:'/images/led-speaker.webp',
-          appliances:'/images/microwave.webp',
-          home:'/images/casserole.webp',
-          personal:'/images/earbuds.webp',
-          toys:'/images/personal-blender.webp',
-          furniture:'/images/brass-dinner-set.webp',
-          travel:'/images/room-cooler-55.webp',
-          sports:'/images/pedestal-fan.webp',
-          nutrition:'/images/electric-kettle.webp',
-          insurance:'/images/pressure-cooker.webp',
-          gift:'/images/brass-dinner-set.webp'
+          grid:'/category-icons/categories.webp',
+          offer:'/category-icons/offer-zone.webp',
+          mobile:'/category-icons/mobiles.webp',
+          fashion:'/category-icons/fashion.webp',
+          electronics:'/category-icons/electronics.webp',
+          appliances:'/category-icons/appliances.webp',
+          home:'/category-icons/home.webp',
+          personal:'/category-icons/personal-care.webp',
+          toys:'/category-icons/toys-baby.webp',
+          furniture:'/category-icons/furniture.webp',
+          travel:'/category-icons/flights-hotel.webp',
+          sports:'/category-icons/sports.webp',
+          nutrition:'/category-icons/nutrition-more.webp',
+          insurance:'/category-icons/insurance.webp',
+          gift:'/category-icons/gift-cards.webp'
         };
-        const image=kind==='offer'?null:(iconFor(label)||imageMap[kind]||'');
+        const image=imageMap[kind];
         return <div className={`fk-category fk-category-${kind}`} key={label}>
-        <span className="fk-category-icon">{kind==='grid'?<b>••<br/>••</b>:kind==='offer'?<b className="fk-new">NEW</b>:image?<Img src={image} alt="" loading="lazy"/>:<Package size={26}/>}</span><small>{label}</small>
+        <span className="fk-category-icon"><Img src={image} alt={label} loading="lazy"/></span>
       </div>})}
     </div>
     <section className="fk-banner"><div className="fk-banner-stars"/><div className="fk-banner-copy"><span>THE BIG</span><strong>BILLION</strong><b>DAYS</b></div><h2>Sale is Live</h2><button type="button">Shop Now</button><div className="fk-banner-bank"><b>HDFC BANK</b><span>10% Instant Discount<br/><small>On Debit/Credit Cards &amp; EASYEMI</small></span></div></section>
-    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {countdown}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
+    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {String(countdown.minutes).padStart(2,'0')}:{countdown.seconds}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
   </main>
 }
 function ProductPage({products,cart,onAdd}){
   const {id}=useParams(); const navigate=useNavigate(); const product=products.find(p=>p.id===id)||products[Math.max(0,Number(id)-1)]; const rail=useRef(null); const [railLeft,setRailLeft]=useState(0); const [railEnd,setRailEnd]=useState(false);
+  const offerCountdown=useDealsCountdown(25,'flipkart-product-offer.deadline');
   const rec=useMemo(()=>product?[...products.filter(p=>p.id!==id&&p.category===product.category),...products.filter(p=>p.id!==id&&p.category!==product.category)].slice(0,10):[],[products,id,product]);
   useEffect(()=>{setRailLeft(0);setRailEnd(false);if(rail.current)rail.current.scrollLeft=0},[id]);
   if(!product)return <main className="container empty"><Package size={48}/><h1>Product unavailable</h1><Link className="primary" to="/">Back to shop</Link></main>;
@@ -145,7 +143,7 @@ function ProductPage({products,cart,onAdd}){
   return <main className="fk-product-page">
     <section className="fk-product-hero"><div className="fk-stock">Only 27 Left in Stock</div><div className="fk-product-photo-wrap"><ProductGallery product={product}/></div></section>
     <section className="fk-product-summary"><h1>{product.title}</h1><div className="fk-detail-rating"><b>4.5 ★</b><span>{8145} Ratings</span><span className="fk-assured">◆</span></div><div className="fk-detail-price"><strong>{money(product.price)}</strong><del>{money(product.originalPrice)}</del><b>{discount(product)}% off</b></div></section>
-    <div className="fk-trending">★ <span>25800 people ordered this recently</span></div><h4 className="fk-offer-count">Offer ends in <b>16m 29s</b></h4>
+    <div className="fk-trending">★ <span>25800 people ordered this recently</span></div><h4 className="fk-offer-count">Offer ends in <b>{offerCountdown.minutes}m {offerCountdown.seconds}s</b></h4>
     <div className="fk-delivery"><Truck size={27}/><div><strong>FREE Delivery|</strong> <span>Delivery by Wed, Dec 30</span><small>If ordered within <b>15m 10s</b></small></div></div>
     <section className="fk-description"><h3>Product Description</h3><table><tbody>{Object.entries(product.specs||{}).map(([k,v])=><tr key={k}><td>{k}</td><td>{v}</td></tr>)}</tbody></table><div className="fk-about"><hr/><h2>About this item</h2><ul><li>{product.description||'A quality everyday essential selected for your home.'}</li><li>Warranty: 1 year</li><li>Package Contents: 1 unit</li></ul></div></section>
     {rec.length>0&&<section className="fk-recommended"><header><h3>You may also like</h3><div><button disabled><ChevronLeft size={17}/></button><button><ChevronRight size={17}/></button></div></header><div className="fk-recommended-track">{rec.slice(0,8).map(p=><div className="fk-recommended-card" key={p.id}><Link to={`/product-details/${p.id}`}><Img src={p.image} alt={p.title}/><span>{p.title}</span></Link><div><strong>{money(p.price)}</strong><del>{money(p.originalPrice)}</del></div><button onClick={()=>onAdd(p.id)}>Add to Cart</button></div>)}</div></section>}
