@@ -100,6 +100,11 @@ function HeroCarousel({store,products}){
 function ProductGallery({product}){
   const photos=[product.image,product.image2,product.image3,product.image4,product.image5].filter(src=>safeImage(src));const [active,setActive]=useState(0);
   useEffect(()=>setActive(0),[product.id]);
+  useEffect(()=>{
+    if(photos.length<2)return;
+    const interval=window.setInterval(()=>setActive(i=>(i+1)%photos.length),3000);
+    return ()=>window.clearInterval(interval);
+  },[product.id,photos.length]);
   return <div className="product-gallery"><div className="detail-photo"><Img src={photos[active]||photos[0]} alt={product.title}/>{photos.length>1&&<><button className="gallery-arrow gallery-prev" aria-label="Previous product photo" onClick={()=>setActive(i=>(i-1+photos.length)%photos.length)}><ChevronLeft/></button><button className="gallery-arrow gallery-next" aria-label="Next product photo" onClick={()=>setActive(i=>(i+1)%photos.length)}><ChevronRight/></button></>}</div>{photos.length>1&&<div className="gallery-thumbs">{photos.map((src,i)=><button key={i} aria-pressed={active===i} aria-label={`Show product photo ${i+1}`} onClick={()=>setActive(i)}><Img src={src} alt={`Product photo ${i+1}`}/></button>)}</div>}</div>
 }
 function HomePage({products}){
