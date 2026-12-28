@@ -19,7 +19,7 @@ p{line-height:1.65}
 small{font-size:.78rem;color:var(--muted)}
 .container{width:min(100% - 40px,1220px);margin-inline:auto}
 .app{min-height:100svh;display:flex;flex-direction:column}
-.demo-bar{background:#fff2bb;color:#59450b;display:flex;align-items:center;justify-content:center;gap:10px;padding:7px 14px;font-size:11px;letter-spacing:.015em}
+.demo-bar{background:#ffffff;color:#ffffff;display:flex;align-items:center;justify-content:center;gap:10px;padding:7px 14px;font-size:11px;letter-spacing:.015em}
 .demo-bar span{font-size:10px;font-weight:800;letter-spacing:.08em}
 .header{background:white;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}
 .nav{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 0 11px}
@@ -434,10 +434,10 @@ body{background:#e6eaf2}
 .fk-header-top{height:65px;display:flex;align-items:center;padding:0 15px 0 12px}
 .fk-menu{width:34px;height:44px;display:flex;flex-direction:column;justify-content:center;gap:5px;padding:0 8px 0 4px;color:#fff}
 .fk-menu span{display:block;width:21px;height:2px;background:#fff;border-radius:2px}
-.fk-logo{position:absolute;left:118px;transform:translateX(-50%);top:8px;width:150px;height:50px;display:block;text-align:left;color:#fff}
+.fk-logo{position:absolute;left:55px;transform:none;top:12px;width:150px;height:50px;display:block;text-align:left;color:#fff}
 .fk-logo strong{display:inline-block;font-size:20px;font-style:italic;line-height:22px;font-weight:800;letter-spacing:-.5px}
-.fk-logo em{font-size:8px;margin-left:3px;vertical-align:top;line-height:20px}
-.fk-logo small{display:block;font-size:10px;line-height:11px;font-style:italic;margin-top:-1px;font-weight:600}
+.fk-logo em{font-size:8px;margin-left:5px;vertical-align:top;line-height:20px}
+.fk-logo small{display:block;font-size:10px;line-height:11px;font-style:italic;color:#ffffff;margin-top:-1px;font-weight:600}
 .fk-logo small b{color:#ffe500;font-weight:800}
 .fk-logo small i{color:#ffe500;font-size:7px;margin-left:2px;font-style:normal}
 .fk-header-actions{margin-left:auto;display:flex;align-items:center;gap:17px;height:44px}
@@ -468,7 +468,7 @@ body{background:#e6eaf2}
 .fk-banner-bank b{border:2px solid #cf2d2d;padding:3px 6px;color:#9d1d25;font-size:12px;line-height:12px}.fk-banner-bank span{text-align:left;font-weight:700}.fk-banner-bank small{font-size:9px;color:#777;font-weight:400}
 .fk-deals{background:#fff;margin:0 16px;border:1px solid #e0e3e8;box-sizing:border-box}
 .fk-deals header{height:52px;display:flex;align-items:center;padding:0 12px;border-bottom:1px solid #e5e7eb}
-.fk-deals header strong{font-size:19px}.fk-deals header span{display:flex;align-items:center;gap:5px;margin-left:14px;font-size:14px;color:#555}
+.fk-deals header strong{font-size:19px}.fk-deals header span{display:flex;align-items:center;gap:5px;margin-left:14px;font-size:14px;color:#e53935}
 .fk-deals header button{margin-left:auto;height:34px;padding:0 12px;border-radius:3px;background:#2874f0;color:#fff;font-size:12px;font-weight:700}
 .fk-deal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .fk-product-card{height:315px;border-right:1px solid #eef0f2;border-bottom:1px solid #eef0f2;padding:10px 9px 8px;display:block;color:#212121;overflow:hidden}
@@ -513,7 +513,7 @@ body{background:#e6eaf2}
 @media(max-width:680px){
   .fk-app{max-width:480px}
   .fk-header{height:115px}
-  .detail-shell .fk-logo{left:118px;top:5px}
+  .detail-shell .fk-logo{left:44px;top:5px}
   .fk-header-top{height:61px}
   .fk-search{height:54px;margin:0 9px 9px}
   .fk-categories{height:96px;padding-inline:4px}
