@@ -1,0 +1,125 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Routes, Route, Link, useNavigate, useLocation, useParams } from 'react-router-dom';
+import { ArrowLeft, ArrowRight, ShoppingBag, Search, Package, ChefHat, CookingPot, Wind, Headphones, Watch, Utensils, House, Settings, X, Plus, Minus, ChevronLeft, ChevronRight, Clock3, ImageOff, CheckCircle2, Trash2, Truck, ShieldCheck, Pencil, Download, Upload, RotateCcw } from 'lucide-react';
+import { defaultStore, defaultProducts, categories } from './catalog';
+import { money, discount, safeImage, usePersist, readUpload, normalizeProducts } from './store';
+import Admin from './Admin.jsx';
+const categoryIcons = [ChefHat, CookingPot, Package, Wind, Headphones, Watch, Utensils, House];
+const itemsPerPage = 10;
+
+function Img({src,alt,className='',...props}){
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>setFailed(false),[src]);
+  return safeImage(src)&&!failed ? <img {...props} className={className} src={src} alt={alt} onError={()=>setFailed(true)}/> : <div className={`image-fallback ${className}`} role="img" aria-label={`${alt} — image unavailable`}><ImageOff size={32} strokeWidth={1.5}/></div>;
+}
+function Price({product}){ const off=discount(product);return <div className="price-row"><strong>{money(product.price)}</strong>{off>0&&<><del>{money(product.originalPrice)}</del><span className="discount">{off}% off</span></>}</div> }
+function Header({count,detail=false}){
+  return <header className="fk-header">
+    <div className="fk-header-top">
+      {detail?<Link className="fk-menu fk-back" to="/" aria-label="Back"><ArrowLeft size={23}/></Link>:<button className="fk-menu" type="button" aria-label="Menu"><span/><span/><span/></button>}
+      <Link className="fk-logo" to="/" aria-label="Flipkart home">
+        <strong>Flipkart</strong><em>Lite</em><small>Explore <b>Plus</b><i>◆</i></small>
+      </Link>
+      <div className="fk-header-actions">
+        <button type="button" className="fk-plus" aria-label="Explore Plus">＋</button>
+        <Link to="/cart" className="fk-cart" aria-label={`Cart ${count} items`}><ShoppingBag size={25}/>{count>0&&<b>{count}</b>}</Link>
+      </div>
+    </div>
+    <label className="fk-search"><Search size={17}/><input aria-label="Search for products" placeholder="Search for Products, Brands and More"/></label>
+  </header>;
+}
+function Countdown({end}){const [now,setNow]=useState(Date.now());useEffect(()=>{ if(!end)return; const t=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(t)},[end]);const target=Date.parse(end||'');if(!Number.isFinite(target))return null;const s=Math.max(0,Math.floor((target-now)/1000));return <div className="countdown"><Clock3 size={17}/>{s===0?'Sale ended':`Offer ends in ${Math.floor(s/86400)}d ${String(Math.floor(s/3600)%24).padStart(2,'0')}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}</div>}
+const flipCategories = [
+  ['Categories','grid'],['Offer Zone','offer'],['Mobiles','mobile'],['Fashion','fashion'],
+  ['Electronics','electronics'],['Appliances','appliances'],['Home','home'],['Personal Care','personal'],
+  ['Toys & Baby','toys'],['Furniture','furniture'],['Flights & Hotel','travel'],['Sports','sports'],
+  ['Nutrition & more','nutrition'],['Insurance','insurance'],['Gift Cards','gift']
+];
+function ProductCard({product,index}){const off=discount(product);return <Link to={`/product-details/${product.id}?r=4.5&r1=8145`} className="fk-product-card"><div className="fk-product-image"><Img src={product.image} alt={product.title}/></div><div className="fk-product-info"><h3>{product.title}</h3><div className="fk-off"><span>{off}% Off</span><del>{money(product.originalPrice)}</del></div><div className="fk-price"><strong>{money(product.price)}</strong><span className="fk-assured">◆</span></div><div className="fk-rating"><b>{(4.5+(index%4)*0.1).toFixed(1)}★</b><span>{Math.floor(7600+index*117)} Ratings</span></div><small>Free delivery in Two Days</small></div></Link>}
+function HeroCarousel({store,products}){
+  const [active,setActive]=useState(0); const [hovered,setHovered]=useState(false); const [focused,setFocused]=useState(false);
+  const [paused,setPaused]=useState(()=>window.matchMedia?.('(prefers-reduced-motion: reduce)').matches||false);
+  const source=id=>products.find(p=>p.id===id)?.image;
+  const slides=[
+    {title:store.heroTitle,subtitle:store.heroSubtitle,eyebrow:store.heroEyebrow,banner:store.banner,images:[source('cookware'),source('electric-kettle')],label:'Home essentials'},
+    {title:store.slide2Title,subtitle:store.slide2Subtitle,eyebrow:store.slide2Eyebrow,banner:store.slide2Image,images:[source('air-cooler'),source('ceiling-fan')],label:'Cooling and comfort'},
+    {title:store.slide3Title,subtitle:store.slide3Subtitle,eyebrow:store.slide3Eyebrow,banner:store.slide3Image,images:[source('brass-dinner-set'),source('mixer-grinder')],label:'Kitchen and dining'},
+  ];
+  const step=delta=>setActive(i=>(i+delta+slides.length)%slides.length);
+  useEffect(()=>{if(paused||hovered||focused)return;const t=setInterval(()=>setActive(i=>(i+1)%3),5000);return()=>clearInterval(t)},[paused,hovered,focused]);
+  return <section className="hero-carousel" aria-label="Store collection slideshow" aria-roledescription="carousel" onMouseEnter={()=>setHovered(true)} onMouseLeave={()=>setHovered(false)} onFocusCapture={()=>setFocused(true)} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocused(false)}}>
+    <div className="hero-viewport"><div className="hero-track" style={{transform:`translateX(-${active*100}%)`}}>
+      {slides.map((slide,i)=><article key={i} className={`hero hero-slide hero-slide-${i+1}`} aria-hidden={active!==i} aria-label={slide.label}>
+        <div className="hero-copy"><span className="hero-eyebrow">{slide.eyebrow}</span><h1>{slide.title}</h1><p>{slide.subtitle}</p><span className="hero-tag"><Package size={15}/> Sample collection</span></div>
+        {slide.banner?<Img src={slide.banner} alt={slide.label} className="hero-custom"/>:<div className="hero-art">{slide.images.map((image,n)=><Img key={n} src={image||products[n]?.image} alt={slide.label+' product '+(n+1)}/>)}</div>}
+      </article>)}
+    </div></div>
+    <div className="slide-controls">
+      <button type="button" className="slide-btn" onClick={()=>step(-1)} aria-label="Previous slide"><ChevronLeft size={19}/></button>
+      <div className="slide-dots" aria-label="Choose slideshow image">{slides.map((slide,i)=><button type="button" key={i} className={active===i?'active':''} onClick={()=>setActive(i)} aria-label={`Show slide ${i+1}: ${slide.label}`} aria-current={active===i?'true':undefined}/>)}</div>
+      <button type="button" className="slide-btn" onClick={()=>step(1)} aria-label="Next slide"><ChevronRight size={19}/></button>
+      <button type="button" className="slide-pause" onClick={()=>setPaused(p=>!p)} aria-label={paused?'Play slideshow':'Pause slideshow'}>{paused?'Play':'Pause'}</button>
+    </div>
+  </section>
+}
+function ProductGallery({product}){
+  const photos=[product.image,product.image2,product.image3,product.image4,product.image5].filter(src=>safeImage(src));const [active,setActive]=useState(0);
+  useEffect(()=>setActive(0),[product.id]);
+  return <div className="product-gallery"><div className="detail-photo"><Img src={photos[active]||photos[0]} alt={product.title}/>{photos.length>1&&<><button className="gallery-arrow gallery-prev" aria-label="Previous product photo" onClick={()=>setActive(i=>(i-1+photos.length)%photos.length)}><ChevronLeft/></button><button className="gallery-arrow gallery-next" aria-label="Next product photo" onClick={()=>setActive(i=>(i+1)%photos.length)}><ChevronRight/></button></>}</div>{photos.length>1&&<div className="gallery-thumbs">{photos.map((src,i)=><button key={i} aria-pressed={active===i} aria-label={`Show product photo ${i+1}`} onClick={()=>setActive(i)}><Img src={src} alt={`Product photo ${i+1}`}/></button>)}</div>}</div>
+}
+function HomePage({products}){
+  const iconFor = label => {
+    const p = products.find(x=>x.category===label);
+    return p?.image;
+  };
+  return <main className="fk-home">
+    <div className="fk-categories" aria-label="Categories">
+      {flipCategories.map(([label,kind])=>{const image=kind==='Categories'?'/images/mixer-grinder.webp':iconFor(label)||({mobile:'television',fashion:'smartwatch',electronics:'led-speaker',appliances:'microwave',home:'casserole',personal:'earbuds',toys:'personal-blender',furniture:'brass-dinner-set',travel:'room-cooler-55',sports:'pedestal-fan',nutrition:'electric-kettle',insurance:'pressure-cooker',gift:'brass-dinner-set'}[kind]?`/images/${{mobile:'television',fashion:'smartwatch',electronics:'led-speaker',appliances:'microwave',home:'casserole',personal:'earbuds',toys:'personal-blender',furniture:'brass-dinner-set',travel:'room-cooler-55',sports:'pedestal-fan',nutrition:'electric-kettle',insurance:'pressure-cooker',gift:'brass-dinner-set'}[kind]}.webp`:''); return <div className={`fk-category fk-category-${kind}`} key={label}>
+        <span className="fk-category-icon">{kind==='grid'?<b>••<br/>••</b>:kind==='offer'?<b className="fk-new">NEW</b>:image?<Img src={image} alt="" loading="lazy"/>:<Package size={26}/>}</span><small>{label}</small>
+      </div>})}
+    </div>
+    <section className="fk-banner"><div className="fk-banner-stars"/><div className="fk-banner-copy"><span>THE BIG</span><strong>BILLION</strong><b>DAYS</b></div><h2>Sale is Live</h2><button type="button">Shop Now</button><div className="fk-banner-bank"><b>HDFC BANK</b><span>10% Instant Discount<br/><small>On Debit/Credit Cards &amp; EASYEMI</small></span></div></section>
+    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> 12:53</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.slice(0,12).map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
+  </main>
+}
+function ProductPage({products,cart,onAdd}){
+  const {id}=useParams(); const navigate=useNavigate(); const product=products.find(p=>p.id===id)||products[Math.max(0,Number(id)-1)]; const rail=useRef(null); const [railLeft,setRailLeft]=useState(0); const [railEnd,setRailEnd]=useState(false);
+  const rec=useMemo(()=>product?[...products.filter(p=>p.id!==id&&p.category===product.category),...products.filter(p=>p.id!==id&&p.category!==product.category)].slice(0,10):[],[products,id,product]);
+  useEffect(()=>{setRailLeft(0);setRailEnd(false);if(rail.current)rail.current.scrollLeft=0},[id]);
+  if(!product)return <main className="container empty"><Package size={48}/><h1>Product unavailable</h1><Link className="primary" to="/">Back to shop</Link></main>;
+  const qty=cart[id]||0, available=product.stock>qty;
+  return <main className="fk-product-page">
+    <section className="fk-product-hero"><div className="fk-stock">Only 27 Left in Stock</div><div className="fk-product-photo-wrap"><ProductGallery product={product}/></div></section>
+    <section className="fk-product-summary"><h1>{product.title}</h1><div className="fk-detail-rating"><b>4.5 ★</b><span>{8145} Ratings</span><span className="fk-assured">◆</span></div><div className="fk-detail-price"><strong>{money(product.price)}</strong><del>{money(product.originalPrice)}</del><b>{discount(product)}% off</b></div></section>
+    <div className="fk-trending">★ <span>25800 people ordered this recently</span></div><h4 className="fk-offer-count">Offer ends in <b>16m 29s</b></h4>
+    <div className="fk-delivery"><Truck size={27}/><div><strong>FREE Delivery|</strong> <span>Delivery by Wed, Dec 30</span><small>If ordered within <b>15m 10s</b></small></div></div>
+    <section className="fk-description"><h3>Product Description</h3><table><tbody>{Object.entries(product.specs||{}).map(([k,v])=><tr key={k}><td>{k}</td><td>{v}</td></tr>)}</tbody></table><div className="fk-about"><hr/><h2>About this item</h2><ul><li>{product.description||'A quality everyday essential selected for your home.'}</li><li>Warranty: 1 year</li><li>Package Contents: 1 unit</li></ul></div></section>
+    {rec.length>0&&<section className="fk-recommended"><header><h3>You may also like</h3><div><button disabled><ChevronLeft size={17}/></button><button><ChevronRight size={17}/></button></div></header><div className="fk-recommended-track">{rec.slice(0,8).map(p=><div className="fk-recommended-card" key={p.id}><Link to={`/product-details/${p.id}`}><Img src={p.image} alt={p.title}/><span>{p.title}</span></Link><div><strong>{money(p.price)}</strong><del>{money(p.originalPrice)}</del></div><button onClick={()=>onAdd(p.id)}>Add to Cart</button></div>)}</div></section>}
+    <div className="fk-detail-actions"><button type="button" onClick={()=>onAdd(product.id)}>Add to Cart</button><button type="button" onClick={()=>{if(qty===0)onAdd(product.id);navigate('/checkout')}}>Buy Now</button></div>
+  </main>
+}
+function CartPage({lines,subtotal,onQty,onRemove}){return <main className="container cart-page"><Link className="back-link" to="/"><ArrowLeft size={17}/> Continue shopping</Link><h1>Shopping cart</h1>{!lines.length?<div className="empty"><ShoppingBag size={52} strokeWidth={1.4}/><h2>Your cart is empty</h2><p>Add something you like to get started.</p><Link className="primary" to="/">Shop now <ArrowRight size={17}/></Link></div>:<div className="cart-layout"><div className="cart-lines">{lines.map(({product,qty})=><article className="cart-item" key={product.id}><Link to={`/products/${product.id}`}><Img src={product.image} alt={product.title} className="cart-img"/></Link><div className="cart-info"><Link to={`/products/${product.id}`}><h3>{product.title}</h3></Link><Price product={product}/><div className="cart-control"><div className="stepper"><button aria-label={`Decrease ${product.title} quantity`} disabled={qty<=1} onClick={()=>onQty(product.id,qty-1)}><Minus size={16}/></button><span>{qty}</span><button disabled={qty>=product.stock} aria-label={`Increase ${product.title} quantity`} onClick={()=>onQty(product.id,qty+1)}><Plus size={16}/></button></div><button className="remove" onClick={()=>onRemove(product.id)}><Trash2 size={15}/> Remove</button></div></div><strong className="line-total">{money(product.price*qty)}</strong></article>)}</div><aside className="summary"><h2>Order summary</h2><div><span>Items ({lines.reduce((n,l)=>n+l.qty,0)})</span><strong>{money(subtotal)}</strong></div><div><span>Delivery</span><span>Not configured</span></div><div className="total"><span>Subtotal</span><strong>{money(subtotal)}</strong></div><Link className="primary full" to="/checkout">Proceed to checkout <ArrowRight size={18}/></Link><small>No payment or real order will be processed.</small></aside></div>}</main>}
+function CheckoutPage({lines,subtotal,onFinish}){const [done,setDone]=useState(false);return <main className="container checkout"><Link className="back-link" to="/cart"><ArrowLeft size={17}/> Back to cart</Link>{done?<div className="empty"><CheckCircle2 size={54}/><h1>Demo checkout complete</h1><p>No real order was placed and no personal or payment information was collected.</p><Link className="primary" to="/">Back to home</Link></div>:<><h1>Checkout preview</h1><div className="checkout-grid"><section className="panel"><h2>Delivery address</h2><div className="notice"><ShieldCheck size={22}/><p>This catalog is an editable demo. Address entry is disabled until a real, secure order backend is connected. Do not enter personal details.</p></div><div className="form-grid preview-form">{['Full name','Mobile number','Pincode','City','State','House / building','Road / area'].map(label=><label key={label}>{label}<input disabled placeholder="Not collected in demo"/></label>)}</div></section><aside className="summary"><h2>Your items</h2>{lines.map(({product,qty})=><div key={product.id}><span>{product.title} × {qty}</span><strong>{money(product.price*qty)}</strong></div>)}<div className="total"><span>Subtotal</span><strong>{money(subtotal)}</strong></div><button className="primary full" disabled={!lines.length} onClick={()=>{setDone(true);onFinish()}}>Finish demo checkout <ArrowRight size={18}/></button><small>Simulation only — no payment, no delivery.</small></aside></div></>}</main>}
+function Footer({store}){return <footer className="footer"><div className="container footer-inner"><div><strong>{store.name}</strong><p>{store.tagline}</p></div><span>Customizable demo storefront</span><Link to="/admin"><Pencil size={15}/> Edit store</Link></div></footer>}
+export default function App(){
+  const [products,setProducts]=usePersist('vd-market.products.v5',defaultProducts); const [store,setStore]=usePersist('vd-market.store.v5',defaultStore); const [cart,setCart]=usePersist('vd-market.cart.v5',{}); const [toast,setToast]=useState(''); const location=useLocation();
+  const lines=Object.entries(cart).map(([id,qty])=>({product:products.find(p=>p.id===id),qty})).filter(l=>l.product&&l.qty>0).map(l=>({...l,qty:Math.min(l.qty,l.product.stock)})).filter(l=>l.qty>0); const subtotal=lines.reduce((v,l)=>v+l.product.price*l.qty,0); const count=lines.reduce((v,l)=>v+l.qty,0);
+  useEffect(()=>{window.scrollTo(0,0)},[location.pathname]); useEffect(()=>{document.title='Flipkart — Home & Everyday'},[store]); useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(''),2400);return()=>clearTimeout(t)},[toast]);
+  function add(id){const p=products.find(x=>x.id===id);if(!p||p.stock<1)return;setCart(prev=>({...prev,[id]:Math.min(p.stock,(prev[id]||0)+1)}));setToast('Added to your cart');}
+  function qty(id,n){const p=products.find(x=>x.id===id);if(p)setCart(prev=>({...prev,[id]:Math.max(1,Math.min(p.stock,n))}));}
+  function remove(id){setCart(prev=>{const next={...prev};delete next[id];return next});setToast('Item removed');}
+  return <div className={`app fk-app ${location.pathname === '/admin' ? 'admin-shell' : 'store-shell'} ${location.pathname.startsWith('/product-details/')?'detail-shell':''}`}>
+    {location.pathname !== '/admin' && <Header count={count} detail={location.pathname.startsWith('/product-details/')||location.pathname.startsWith('/products/')}/>}
+    <Routes>
+      <Route path="/" element={<HomePage store={store} products={products}/>}/>
+      <Route path="/product-details/:id" element={<ProductPage products={products} cart={cart} onAdd={add}/>}/>
+      <Route path="/products/:id" element={<ProductPage products={products} cart={cart} onAdd={add}/>}/>
+      <Route path="/cart" element={<CartPage lines={lines} subtotal={subtotal} onQty={qty} onRemove={remove}/>}/>
+      <Route path="/checkout" element={<CheckoutPage lines={lines} subtotal={subtotal} onFinish={()=>setCart({})}/>}/>
+      <Route path="/admin" element={<Admin products={products} store={store} setProducts={setProducts} setStore={setStore}/>}/>
+      <Route path="*" element={<main className="container empty"><h1>Page not found</h1><Link className="primary" to="/">Return to home</Link></main>}/>
+    </Routes>
+    {location.pathname === '/' && <Footer store={store}/>}
+    {toast&&<div className="toast" role="status"><CheckCircle2 size={19}/>{toast}<button aria-label="Dismiss notification" onClick={()=>setToast('')}><X size={17}/></button></div>}
+  </div>
+}
