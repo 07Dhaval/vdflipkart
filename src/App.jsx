@@ -28,7 +28,42 @@ function Header({count,detail=false}){
     <label className="fk-search"><Search size={17}/><input aria-label="Search for products" placeholder="Search for Products, Brands and More"/></label>
   </header>;
 }
-function Countdown({end}){const [now,setNow]=useState(Date.now());useEffect(()=>{ if(!end)return; const t=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(t)},[end]);const target=Date.parse(end||'');if(!Number.isFinite(target))return null;const s=Math.max(0,Math.floor((target-now)/1000));return <div className="countdown"><Clock3 size={17}/>{s===0?'Sale ended':`Offer ends in ${Math.floor(s/86400)}d ${String(Math.floor(s/3600)%24).padStart(2,'0')}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`}</div>}
+function useDealsCountdown() {
+  const duration = 30 * 60 * 1000;
+  const storageKey = 'flipkart-deals.deadline';
+  const getRemaining = deadline => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  const [seconds,setSeconds]=useState(()=>{
+    const saved=Number(localStorage.getItem(storageKey));
+    const now=Date.now();
+    const deadline=Number.isFinite(saved)&&saved>now ? saved : now+duration;
+    if (!Number.isFinite(saved) || saved<=now) localStorage.setItem(storageKey,String(deadline));
+    return getRemaining(deadline);
+  });
+  useEffect(()=>{
+    const tick=()=>{
+      let deadline=Number(localStorage.getItem(storageKey));
+      const now=Date.now();
+      if(!Number.isFinite(deadline)||deadline<=now){
+        deadline=now+duration;
+        localStorage.setItem(storageKey,String(deadline));
+      }
+      setSeconds(getRemaining(deadline));
+    };
+    tick();
+    const interval=setInterval(tick,1000);
+    const sync=event=>{
+      if(event.key===storageKey) tick();
+    };
+    window.addEventListener('storage',sync);
+    return()=>{
+      clearInterval(interval);
+      window.removeEventListener('storage',sync);
+    };
+  },[]);
+  const minutes=String(Math.floor(seconds/60)).padStart(2,'0');
+  const secs=String(seconds%60).padStart(2,'0');
+  return `${minutes}:${secs}`;
+}
 const flipCategories = [
   ['Categories','grid'],['Offer Zone','offer'],['Mobiles','mobile'],['Fashion','fashion'],
   ['Electronics','electronics'],['Appliances','appliances'],['Home','home'],['Personal Care','personal'],
@@ -68,18 +103,37 @@ function ProductGallery({product}){
   return <div className="product-gallery"><div className="detail-photo"><Img src={photos[active]||photos[0]} alt={product.title}/>{photos.length>1&&<><button className="gallery-arrow gallery-prev" aria-label="Previous product photo" onClick={()=>setActive(i=>(i-1+photos.length)%photos.length)}><ChevronLeft/></button><button className="gallery-arrow gallery-next" aria-label="Next product photo" onClick={()=>setActive(i=>(i+1)%photos.length)}><ChevronRight/></button></>}</div>{photos.length>1&&<div className="gallery-thumbs">{photos.map((src,i)=><button key={i} aria-pressed={active===i} aria-label={`Show product photo ${i+1}`} onClick={()=>setActive(i)}><Img src={src} alt={`Product photo ${i+1}`}/></button>)}</div>}</div>
 }
 function HomePage({products}){
+  const countdown=useDealsCountdown();
   const iconFor = label => {
     const p = products.find(x=>x.category===label);
     return p?.image;
   };
   return <main className="fk-home">
     <div className="fk-categories" aria-label="Categories">
-      {flipCategories.map(([label,kind])=>{const image=kind==='Categories'?'/images/mixer-grinder.webp':iconFor(label)||({mobile:'television',fashion:'smartwatch',electronics:'led-speaker',appliances:'microwave',home:'casserole',personal:'earbuds',toys:'personal-blender',furniture:'brass-dinner-set',travel:'room-cooler-55',sports:'pedestal-fan',nutrition:'electric-kettle',insurance:'pressure-cooker',gift:'brass-dinner-set'}[kind]?`/images/${{mobile:'television',fashion:'smartwatch',electronics:'led-speaker',appliances:'microwave',home:'casserole',personal:'earbuds',toys:'personal-blender',furniture:'brass-dinner-set',travel:'room-cooler-55',sports:'pedestal-fan',nutrition:'electric-kettle',insurance:'pressure-cooker',gift:'brass-dinner-set'}[kind]}.webp`:''); return <div className={`fk-category fk-category-${kind}`} key={label}>
+      {flipCategories.map(([label,kind])=>{
+        const imageMap={
+          grid:'/images/mixer-grinder.webp',
+          mobile:'/images/television.webp',
+          fashion:'/images/smartwatch.webp',
+          electronics:'/images/led-speaker.webp',
+          appliances:'/images/microwave.webp',
+          home:'/images/casserole.webp',
+          personal:'/images/earbuds.webp',
+          toys:'/images/personal-blender.webp',
+          furniture:'/images/brass-dinner-set.webp',
+          travel:'/images/room-cooler-55.webp',
+          sports:'/images/pedestal-fan.webp',
+          nutrition:'/images/electric-kettle.webp',
+          insurance:'/images/pressure-cooker.webp',
+          gift:'/images/brass-dinner-set.webp'
+        };
+        const image=kind==='offer'?null:(iconFor(label)||imageMap[kind]||'');
+        return <div className={`fk-category fk-category-${kind}`} key={label}>
         <span className="fk-category-icon">{kind==='grid'?<b>••<br/>••</b>:kind==='offer'?<b className="fk-new">NEW</b>:image?<Img src={image} alt="" loading="lazy"/>:<Package size={26}/>}</span><small>{label}</small>
       </div>})}
     </div>
     <section className="fk-banner"><div className="fk-banner-stars"/><div className="fk-banner-copy"><span>THE BIG</span><strong>BILLION</strong><b>DAYS</b></div><h2>Sale is Live</h2><button type="button">Shop Now</button><div className="fk-banner-bank"><b>HDFC BANK</b><span>10% Instant Discount<br/><small>On Debit/Credit Cards &amp; EASYEMI</small></span></div></section>
-    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> 12:53</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.slice(0,12).map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
+    <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {countdown}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.slice(0,12).map((product,index)=><ProductCard key={product.id} product={product} index={index}/>)}</div></section>
   </main>
 }
 function ProductPage({products,cart,onAdd}){
