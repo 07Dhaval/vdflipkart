@@ -22,6 +22,7 @@ This project is a mobile-first shopping storefront with a Flipkart-style layout.
 - Product cards use a **two-column grid** and follow the order in `src/reference.csv`.
 - Catalog contains **50 product records**, with names, prices, descriptions, specifications, and up to five image URLs per product.
 - Home page has 15 category tiles, locally stored in `public/category-icons/`.
+- The homepage sale banner uses an original purple festive-stage design, decorative lights, local product imagery, a sale callout, and a bank-offer strip.
 - Product detail pages show a multi-photo gallery with thumbnails and previous/next controls. Photos **auto-advance every 3 seconds** when there are multiple photos.
 - “About this item” presents the product category and concise facts from its structured specifications.
 - “Ratings & Reviews” accepts a 1–5 star rating and original user-written review for each product. The average, rating distribution, count, and review cards are calculated only from submissions saved in the current browser. No placeholder customer reviews or unverified-purchase claims are shown.
@@ -65,16 +66,17 @@ The Git history records these main project changes, in chronological order:
 9. `cf01eda` — added the category artwork, removed duplicate category text, and added the persistent 25-minute product offer timer in red.
 10. `d346034` — synchronized “If ordered within” with the product offer countdown.
 11. `62cd044` — enabled automatic product-gallery image rotation every three seconds.
-12. Current local changes — replaced fixed product rating/count claims with submitted-review summaries, added a review form and per-product local storage, based “About this item” on product facts/specifications, and restyled the ratings/reviews section with a summary, distribution bars, and review cards.
+12. Current local changes — replaced fixed product rating/count claims with submitted-review summaries, added a review form and per-product local storage, based “About this item” on product facts/specifications, restyled the ratings/reviews section, and refreshed the homepage sale banner with original festive artwork styling.
 
 ## 7. Verification
 
-- `npm run build` passed before the ratings/reviews update. A build of the exact current changes has not yet been verified.
-- The last successful production build reported a large JavaScript chunk (approximately 703 KB minified); this is a Vite size warning, not a build failure.
+- `npm run build` passed with the current working-tree changes.
+- The production build reports a large JavaScript chunk (approximately 707 KB minified); this is a Vite size warning, not a build failure.
 - Browser check confirmed that a product image changes automatically and that the active thumbnail follows it.
 - Browser check confirmed that the two product countdown displays match and tick down together.
-- A temporary review submission was checked in the browser; it updated the review summary and was removed after testing. The latest review-card layout and live badge-sync changes still need a browser retest.
-- The current latest pushed commit is `d3027de` on `main`; the ratings/reviews changes are local and not yet committed.
+- A temporary review submission was checked in the browser; it updated the review summary and was removed after testing. The latest review-card layout has not been visually retested.
+- Browser check confirmed the sale banner renders at 466 × 210 px at the 480px storefront layout and both local product images load.
+- The current latest pushed commit is `d3027de` on `main`; subsequent local UI changes are not yet committed.
 
 ## 8. Run locally
 

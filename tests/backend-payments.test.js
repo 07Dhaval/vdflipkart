@@ -1,0 +1,309 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import { createHmac, randomUUID } from 'node:crypto';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createCheckoutHandler, quoteItems, verifyWebhook } from '../server/checkout-api.js';
+import { FileOrderStore, makeOrderStore, RedisOrderStore } from '../server/order-store.js';
+import { parseCatalog } from '../src/catalog-parser.js';
+import { createWebHandler } from '../api/checkout.js';
+
+const env = { CASHFREE_APP_ID: 'test_app', CASHFREE_SECRET_KEY: 'test_secret', CASHFREE_ENV: 'sandbox', APP_URL: 'https://shop.example' };
+const catalog = [{ id: '1', title: 'Test kettle', price: 278, originalPrice: 4155, stock: 30, image: '/images/electric-kettle.webp' }];
+const details = (idempotencyKey = randomUUID()) => ({
+  items: [{ id: '1', quantity: 2 }], idempotencyKey,
+  customer: { name: 'Test Customer', phone: '9876543210', email: 'test@example.com' },
+  address: { line1: '12 Test Road', line2: 'Near park', city: 'Pune', state: 'Maharashtra', pincode: '411001' },
+});
+
+class MemoryStore {
+  constructor() { this.records = new Map(); this.writes = []; }
+  async get(key) { return structuredClone(this.records.get(key) || null); }
+  async set(key, value, { nx = false } = {}) {
+    if (nx && this.records.has(key)) return false;
+    this.records.set(key, structuredClone(value));
+    this.writes.push(key);
+    return true;
+  }
+  async release(key, token) { if (this.records.get(key) === token) this.records.delete(key); }
+  async limit() { return true; }
+}
+
+async function request(handler, route, body, { method = 'POST', headers = {}, raw } = {}) {
+  const content = raw ?? (body === undefined ? '' : JSON.stringify(body));
+  const req = Readable.from([Buffer.from(content)]);
+  req.url = '/api/checkout/' + route;
+  req.method = method;
+  req.headers = { 'content-type': 'application/json', origin: 'https://shop.example', ...headers };
+  req.socket = { remoteAddress: '127.0.0.1' };
+  let responseBody;
+  const responseHeaders = {};
+  const res = {
+    statusCode: 200,
+    setHeader(name, value) { responseHeaders[name] = value; },
+    end(value) { responseBody = JSON.parse(value); },
+  };
+  await handler(req, res);
+  return { status: res.statusCode, body: responseBody, headers: responseHeaders };
+}
+
+function mockProvider({ store, status = 'ACTIVE', amount = 556, onCreate } = {}) {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    const orderId = options.method === 'POST' ? JSON.parse(options.body).order_id : url.split('/').pop();
+    if (options.method === 'POST') {
+      if (onCreate) await onCreate({ orderId, options });
+      assert.ok(await store.get('order:' + orderId), 'address/order must be stored before provider creation');
+    }
+    return { ok: true, json: async () => ({ order_id: orderId, order_amount: amount, order_currency: 'INR', order_status: status, payment_session_id: 'session_test' }) };
+  };
+  return { calls, fetchImpl };
+}
+
+test('trusted CSV parser preserves product IDs, prices, image fields and multiline features', async () => {
+  const products = parseCatalog(await readFile(new URL('../src/reference.csv', import.meta.url), 'utf8'));
+  assert.equal(products.length, 50);
+  assert.equal(products[0].id, '1');
+  assert.equal(products[0].price, 278);
+  assert.ok(products.every(product => product.stock === 30 && Number.isFinite(product.price)));
+});
+
+test('quote uses authoritative prices and rejects price tampering, duplicate IDs and invalid quantities', () => {
+  assert.equal(quoteItems([{ id: '1', quantity: 2 }], catalog).total, 556);
+  for (const items of [[], [{ id: '1', quantity: 1, price: 1 }], [{ id: '1', quantity: -1 }], [{ id: '1', quantity: 31 }], [{ id: '1', quantity: 1.5 }], [{ id: 'missing', quantity: 1 }], [{ id: '1', quantity: 1 }, { id: '1', quantity: 1 }]]) assert.throws(() => quoteItems(items, catalog));
+});
+
+test('missing credentials disable payment while quote remains available', async () => {
+  const handler = createCheckoutHandler({ env: {}, catalog, store: new MemoryStore() });
+  const config = await request(handler, 'config', undefined, { method: 'GET' });
+  assert.equal(config.body.enabled, false);
+  const quote = await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] }, { headers: { origin: 'http://localhost:5173' } });
+  assert.equal(quote.status, 200);
+  const order = await request(handler, 'orders', details(), { headers: { origin: 'http://localhost:5173' } });
+  assert.equal(order.status, 503);
+});
+
+test('production refuses local storage, missing APP_URL and insecure deployment URLs', async () => {
+  assert.equal(makeOrderStore({ NODE_ENV: 'production' }), null);
+  assert.equal(makeOrderStore({ CASHFREE_ENV: 'production' }), null);
+  assert.equal(makeOrderStore({ VERCEL: '1' }), null);
+  for (const override of [{ NODE_ENV: 'production', APP_URL: '' }, { CASHFREE_ENV: 'production', APP_URL: 'http://shop.example' }]) {
+    const handler = createCheckoutHandler({ env: { ...env, ...override }, catalog, store: new MemoryStore() });
+    assert.equal((await request(handler, 'config', undefined, { method: 'GET' })).body.enabled, false);
+  }
+});
+
+test('malformed input, unsupported content type, cross-site requests and excess body size are rejected', async () => {
+  const handler = createCheckoutHandler({ env, catalog, store: new MemoryStore() });
+  assert.equal((await request(handler, 'quote', null, { raw: '{broken' })).status, 400);
+  assert.equal((await request(handler, 'quote', {}, { headers: { 'content-type': 'text/plain' } })).status, 415);
+  assert.equal((await request(handler, 'orders', details(), { headers: { origin: 'https://attacker.example' } })).status, 403);
+  assert.equal((await request(handler, 'orders', details(), { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await request(handler, 'quote', {}, { raw: 'x'.repeat(32769) })).status, 413);
+  assert.equal((await request(handler, 'orders', { ...details(), total: 1 })).status, 400);
+  assert.equal((await request(handler, 'orders', { ...details(), customer: { name: 'A', phone: '123' } })).status, 400);
+});
+
+test('order creation stores delivery details first, uses provider idempotency and returns only checkout fields', async () => {
+  const store = new MemoryStore();
+  const provider = mockProvider({ store });
+  const handler = createCheckoutHandler({ env, catalog, store, fetchImpl: provider.fetchImpl });
+  const body = details();
+  const first = await request(handler, 'orders', body);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.total, 556);
+  assert.notEqual(first.body.orderId, 'vd_' + body.idempotencyKey.replaceAll('-', ''), 'public order ID must not reveal the retry key');
+  assert.match(first.body.orderToken, /^[0-9a-f]{64}$/);
+  assert.equal(first.body.customer, undefined);
+  assert.equal(first.body.address, undefined);
+  const payload = JSON.parse(provider.calls[0].options.body);
+  assert.equal(payload.order_amount, 556);
+  assert.equal(payload.customer_details.customer_phone, body.customer.phone);
+  assert.equal(payload.cart_details.customer_shipping_address.address_1, body.address.line1);
+  assert.equal(payload.order_meta.return_url, `https://shop.example/payment-status?order_id=${first.body.orderId}`);
+  assert.equal(payload.order_meta.notify_url, 'https://shop.example/api/checkout/webhook');
+  assert.equal(provider.calls[0].options.headers['x-idempotency-key'], body.idempotencyKey);
+  assert.equal(provider.calls[0].options.headers['x-api-version'], '2026-01-01');
+  assert.ok(provider.calls[0].url.startsWith('https://sandbox.cashfree.com/pg/'));
+  const retry = await request(handler, 'orders', body);
+  assert.deepEqual(retry.body, first.body);
+  assert.equal(provider.calls.length, 1);
+  const changed = await request(handler, 'orders', { ...body, items: [{ id: '1', quantity: 1 }] });
+  assert.equal(changed.status, 409);
+});
+
+test('simultaneous submissions cannot create a second provider order', async () => {
+  const store = new MemoryStore();
+  let unlock;
+  const provider = mockProvider({ store, onCreate: () => new Promise(resolve => { unlock = resolve; }) });
+  const handler = createCheckoutHandler({ env, catalog, store, fetchImpl: provider.fetchImpl });
+  const body = details();
+  const first = request(handler, 'orders', body);
+  while (!unlock) await new Promise(resolve => setImmediate(resolve));
+  const second = await request(handler, 'orders', body);
+  assert.equal(second.status, 409);
+  unlock();
+  assert.equal((await first).status, 200);
+  assert.equal(provider.calls.length, 1);
+});
+
+test('provider failure retains order for the same-key retry without leaking provider errors', async () => {
+  const store = new MemoryStore();
+  let calls = 0;
+  const handler = createCheckoutHandler({ env, catalog, store, fetchImpl: async () => { calls++; return { ok: false, status: 401 }; } });
+  const body = details();
+  const response = await request(handler, 'orders', body);
+  assert.equal(response.status, 502);
+  assert.equal(calls, 1);
+  assert.equal(JSON.stringify(response.body).includes(env.CASHFREE_SECRET_KEY), false);
+  const record = [...store.records.values()].find(value => typeof value === 'object');
+  assert.equal(record.status, 'PENDING');
+  assert.equal(record.address.pincode, '411001');
+});
+
+test('browser status requires an order token, verifies amount and currency, and never treats ACTIVE as paid', async () => {
+  const store = new MemoryStore();
+  const provider = mockProvider({ store });
+  const handler = createCheckoutHandler({ env, catalog, store, fetchImpl: provider.fetchImpl });
+  const { body: created } = await request(handler, 'orders', details());
+  const body = { orderId: created.orderId, orderToken: created.orderToken };
+  assert.equal((await request(handler, 'status', { ...body, orderToken: '0'.repeat(64) })).status, 404);
+  const active = await request(handler, 'status', body);
+  assert.equal(active.body.status, 'ACTIVE');
+  assert.equal(active.body.address, undefined);
+  assert.equal(active.body.orderToken, undefined);
+  const mismatched = createCheckoutHandler({ env, catalog, store, fetchImpl: mockProvider({ store, status: 'PAID', amount: 1 }).fetchImpl });
+  assert.equal((await request(mismatched, 'status', body)).status, 502);
+  const paidHandler = createCheckoutHandler({ env, catalog, store, fetchImpl: mockProvider({ store, status: 'PAID' }).fetchImpl });
+  assert.equal((await request(paidHandler, 'status', body)).body.status, 'PAID');
+  assert.equal((await request(handler, 'status', body)).body.status, 'PAID', 'a confirmed paid order cannot regress');
+});
+
+test('expired, terminated and pending orders stay unpaid; wrong currency fails verification', async () => {
+  for (const status of ['EXPIRED', 'TERMINATED', 'PENDING']) {
+    const store = new MemoryStore();
+    const initial = createCheckoutHandler({ env, catalog, store, fetchImpl: mockProvider({ store }).fetchImpl });
+    const { body: created } = await request(initial, 'orders', details());
+    const api = createCheckoutHandler({ env, catalog, store, fetchImpl: mockProvider({ store, status }).fetchImpl });
+    const response = await request(api, 'status', { orderId: created.orderId, orderToken: created.orderToken });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.status, status);
+    assert.equal((await store.get('order:' + created.orderId)).paidAt, undefined);
+    const mismatched = createCheckoutHandler({ env, catalog, store, fetchImpl: async () => ({ ok: true, json: async () => ({ order_id: created.orderId, order_amount: 556, order_currency: 'USD', order_status: 'PAID' }) }) });
+    assert.equal((await request(mismatched, 'status', { orderId: created.orderId, orderToken: created.orderToken })).status, 502);
+  }
+});
+
+test('webhook signature covers timestamp plus raw bytes and rejects a changed body', () => {
+  const raw = Buffer.from('{"amount":556.00}');
+  const timestamp = String(Date.now());
+  const signature = createHmac('sha256', env.CASHFREE_SECRET_KEY).update(timestamp).update(raw).digest('base64');
+  assert.equal(verifyWebhook(raw, timestamp, signature, env.CASHFREE_SECRET_KEY), true);
+  assert.equal(verifyWebhook(Buffer.from('{"amount":556}'), timestamp, signature, env.CASHFREE_SECRET_KEY), false);
+  assert.equal(verifyWebhook(raw, timestamp, '', env.CASHFREE_SECRET_KEY), false);
+});
+
+test('signed webhook verifies provider status, persists once, and never marks an unverified or failed attempt paid', async () => {
+  const store = new MemoryStore();
+  const provider = mockProvider({ store });
+  const handler = createCheckoutHandler({ env, catalog, store, fetchImpl: provider.fetchImpl });
+  const { body: created } = await request(handler, 'orders', details());
+  const raw = JSON.stringify({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: { order: { order_id: created.orderId }, payment: { cf_payment_id: '123', payment_status: 'SUCCESS' } } });
+  const timestamp = String(Date.now());
+  const headers = { 'x-webhook-timestamp': timestamp, 'x-webhook-signature': createHmac('sha256', env.CASHFREE_SECRET_KEY).update(timestamp).update(raw).digest('base64'), origin: undefined };
+  assert.equal((await request(handler, 'webhook', undefined, { raw, headers: { ...headers, 'x-webhook-signature': 'invalid' } })).status, 401);
+  assert.equal((await request(handler, 'webhook', undefined, { raw, headers })).status, 503);
+  let stored = await store.get('order:' + created.orderId);
+  assert.equal(stored.status, 'ACTIVE', 'a signed success event alone is insufficient');
+  assert.equal(stored.webhookEvents, undefined, 'unconfirmed successes must be retried, not deduplicated permanently');
+  const paidProvider = mockProvider({ store, status: 'PAID' });
+  const paidHandler = createCheckoutHandler({ env, catalog, store, fetchImpl: paidProvider.fetchImpl });
+  assert.equal((await request(paidHandler, 'webhook', undefined, { raw, headers })).status, 200);
+  const calls = paidProvider.calls.length;
+  assert.equal((await request(paidHandler, 'webhook', undefined, { raw, headers })).status, 200);
+  assert.equal(paidProvider.calls.length, calls, 'duplicate webhook is acknowledged without repeating its update');
+  const paidRaw = JSON.stringify({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: { order: { order_id: created.orderId }, payment: { cf_payment_id: '456', payment_status: 'SUCCESS' } } });
+  const paidHeaders = { ...headers, 'x-webhook-signature': createHmac('sha256', env.CASHFREE_SECRET_KEY).update(timestamp).update(paidRaw).digest('base64') };
+  assert.equal((await request(paidHandler, 'webhook', undefined, { raw: paidRaw, headers: paidHeaders })).status, 200);
+  stored = await store.get('order:' + created.orderId);
+  assert.equal(stored.status, 'PAID');
+  assert.equal(stored.webhookEvents.length, 2);
+});
+
+test('switching sandbox to production cannot reuse an old paid order or its checkout session', async () => {
+  const store = new MemoryStore();
+  const provider = mockProvider({ store });
+  const sandbox = createCheckoutHandler({ env, catalog, store, fetchImpl: provider.fetchImpl });
+  const body = details();
+  const { body: created } = await request(sandbox, 'orders', body);
+  const stored = await store.get('order:' + created.orderId);
+  await store.set('order:' + created.orderId, { ...stored, status: 'PAID' });
+  const production = createCheckoutHandler({ env: { ...env, CASHFREE_ENV: 'production' }, catalog, store, fetchImpl: provider.fetchImpl });
+  assert.equal((await request(production, 'status', { orderId: created.orderId, orderToken: created.orderToken })).status, 404);
+  const { body: live } = await request(production, 'orders', body);
+  assert.notEqual(live.orderId, created.orderId);
+  assert.equal(live.mode, 'production');
+  assert.ok(provider.calls.at(-1).url.startsWith('https://api.cashfree.com/pg/'));
+});
+
+test('Vercel Web Request adapter creates orders and preserves webhook decimal bytes exactly', async () => {
+  const store = new MemoryStore();
+  const provider = mockProvider({ store, status: 'PAID' });
+  const api = createWebHandler(createCheckoutHandler({ env, catalog, store, fetchImpl: provider.fetchImpl }));
+  const createdResponse = await api(new Request('https://shop.example/api/checkout?route=orders', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://shop.example' }, body: JSON.stringify(details()) }));
+  assert.equal(createdResponse.status, 200);
+  const created = await createdResponse.json();
+  const raw = `{"type":"PAYMENT_SUCCESS_WEBHOOK","data":{"order":{"order_id":"${created.orderId}","order_amount":556.00},"payment":{"cf_payment_id":"900","payment_status":"SUCCESS"}}}`;
+  const timestamp = String(Date.now());
+  const signature = createHmac('sha256', env.CASHFREE_SECRET_KEY).update(timestamp).update(raw).digest('base64');
+  const response = await api(new Request('https://shop.example/api/checkout?route=webhook', { method: 'POST', headers: { 'content-type': 'application/json', 'x-webhook-timestamp': timestamp, 'x-webhook-signature': signature }, body: raw }));
+  assert.equal(response.status, 200);
+  assert.equal((await store.get('order:' + created.orderId)).status, 'PAID');
+  const config = await api(new Request('https://shop.example/api/checkout?route=config'));
+  assert.equal((await config.json()).enabled, true);
+});
+
+test('storage failures prevent payable order creation', async () => {
+  const store = new MemoryStore();
+  store.set = async () => { throw new Error('Sensitive storage detail'); };
+  let called = false;
+  const handler = createCheckoutHandler({ env, catalog, store, fetchImpl: async () => { called = true; } });
+  const response = await request(handler, 'orders', details());
+  assert.equal(response.status, 503);
+  assert.equal(called, false);
+  assert.equal(JSON.stringify(response.body).includes('Sensitive storage detail'), false);
+});
+
+test('Redis storage uses atomic claim and expiring rate counters', async () => {
+  const commands = [];
+  const store = new RedisOrderStore('https://redis.example', 'test_token', async (_url, options) => {
+    const command = JSON.parse(options.body); commands.push(command);
+    return { ok: true, json: async () => ({ result: command[0] === 'SET' ? 'OK' : 1 }) };
+  });
+  assert.equal(await store.set('lock:one', 'token', { nx: true, ttl: 60 }), true);
+  assert.deepEqual(commands[0].slice(-3), ['NX', 'EX', '60']);
+  assert.equal(await store.limit('ip', 10, 60), true);
+  assert.equal(commands[1][0], 'EVAL');
+});
+
+test('development file store persists across instances and supports exclusive claims', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'vd-checkout-test-'));
+  try {
+    const store = new FileOrderStore(directory);
+    assert.equal(await store.set('order:test', { status: 'PENDING', amount: 278 }, { nx: true }), true);
+    assert.equal(await store.set('order:test', { status: 'PAID' }, { nx: true }), false);
+    assert.deepEqual(await new FileOrderStore(directory).get('order:test'), { status: 'PENDING', amount: 278 });
+    await store.set('lock:test', 'token', { nx: true, ttl: 60 });
+    await store.release('lock:test', 'different');
+    assert.equal(await store.get('lock:test'), 'token');
+    await store.release('lock:test', 'token');
+    assert.equal(await store.get('lock:test'), null);
+  } finally {
+    const resolved = path.resolve(directory);
+    assert.ok(resolved.startsWith(path.resolve(os.tmpdir()) + path.sep) && path.basename(resolved).startsWith('vd-checkout-test-'));
+    await rm(resolved, { recursive: true, force: true });
+  }
+});

@@ -1,1 +1,12 @@
-{"rewrites":[{"source":"/((?!assets/|images/).*)","destination":"/index.html"}]}
+{
+  "functions": {
+    "api/checkout.js": {
+      "includeFiles": "src/reference.csv",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    { "source": "/api/checkout/:path*", "destination": "/api/checkout?route=:path*" },
+    { "source": "/((?!api/|assets/|images/|category-icons/).*)", "destination": "/index.html" }
+  ]
+}

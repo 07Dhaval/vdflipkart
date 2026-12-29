@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, ShoppingBag, Search, Package, ChefHat, CookingPo
 import { defaultStore, defaultProducts, categories } from './catalog';
 import { money, discount, safeImage, usePersist, readUpload, normalizeProducts } from './store';
 import Admin from './Admin.jsx';
+import CheckoutPage, { PaymentStatusPage } from './Checkout.jsx';
 const categoryIcons = [ChefHat, CookingPot, Package, Wind, Headphones, Watch, Utensils, House];
 const itemsPerPage = 10;
 
@@ -33,63 +34,9 @@ function ProductRatingBadge({productId}){
   const average=reviews.reduce((sum,review)=>sum+Number(review.rating),0)/reviews.length;
   return <><b>{average.toFixed(1)} ★</b><span>{reviews.length} {reviews.length===1?'Rating':'Ratings'}</span></>;
 }
-function ProductReviews({product}){
-  return <ProductReviewsForItem key={product.id} product={product}/>;
-}
-function ProductReviewsForItem({product}){
-  const [savedReviews,setReviews]=usePersist(productReviewsKey(product.id),[]);
-  const reviews=validProductReviews(savedReviews);
-  const [rating,setRating]=useState('5');
-  const [reviewer,setReviewer]=useState('');
-  const [reviewText,setReviewText]=useState('');
-  const [error,setError]=useState('');
-  const reviewCount=reviews.length;
-  const average=reviewCount?reviews.reduce((sum,review)=>sum+Number(review.rating),0)/reviewCount:0;
-  const ratingCounts=[5,4,3,2,1].map(value=>({value,count:reviews.filter(review=>Number(review.rating)===value).length}));
-  function submitReview(event){
-    event.preventDefault();
-    const text=reviewText.trim();
-    if(!text){setError('Write a few words before submitting your review.');return}
-    const nextReviews=[{
-      id:`${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      name:reviewer.trim()||'Customer',
-      rating:Number(rating),
-      text,
-      createdAt:new Date().toISOString(),
-    },...reviews];
-    setReviews(nextReviews);
-    window.dispatchEvent(new CustomEvent('vd-market:reviews-updated',{detail:{productId:product.id,reviews:nextReviews}}));
-    setReviewer('');
-    setReviewText('');
-    setRating('5');
-    setError('');
-  }
-  return <section className="fk-reviews" id="ratings-reviews">
-    <header><h2>Ratings &amp; Reviews</h2><p>Ratings are based on reviews submitted in this browser. Purchases are not verified.</p></header>
-    <div className="fk-review-overview">
-      <div className="fk-review-average"><strong>{reviewCount?average.toFixed(1):'—'}</strong><span>★</span><small>{reviewCount} {reviewCount===1?'Rating':'Ratings'} &amp; Reviews</small></div>
-      <div className="fk-rating-breakdown">{ratingCounts.map(({value,count})=><div key={value}><span>{value} ★</span><span className="fk-rating-track"><i style={{width:reviewCount?`${count/reviewCount*100}%`:'0%'}}/></span><small>{count}</small></div>)}</div>
-      <form className="fk-review-form" onSubmit={submitReview}>
-        <h3>Write a review</h3>
-        <label>Your rating<select value={rating} onChange={event=>setRating(event.target.value)}>{[5,4,3,2,1].map(value=><option key={value} value={value}>{value} star{value===1?'':'s'}</option>)}</select></label>
-        <label>Name (optional)<input value={reviewer} maxLength={60} onChange={event=>setReviewer(event.target.value)}/></label>
-        <label>Your review<textarea value={reviewText} maxLength={1000} rows={4} required onChange={event=>setReviewText(event.target.value)}/></label>
-        {error&&<p className="fk-review-error" role="alert">{error}</p>}
-        <button type="submit">Submit review</button>
-      </form>
-    </div>
-    <div className="fk-review-list">
-      {!reviewCount?<p className="fk-review-empty">No customer reviews yet. Be the first to share your feedback.</p>:reviews.map((review,index)=>{
-        const date=review.createdAt?new Date(review.createdAt):null;
-        const dateLabel=date&&!Number.isNaN(date.getTime())?date.toLocaleDateString():'';
-        const headline={5:'Excellent',4:'Very Good',3:'Good',2:'Could be better',1:'Needs improvement'}[Number(review.rating)];
-        return <article className="fk-review-card" key={review.id||`${product.id}-${index}`}>
-          <div className="fk-review-card-heading"><span>{Number(review.rating)} ★</span><strong>{headline}</strong></div>
-          <p>{review.text}</p>
-          <div className="fk-review-meta"><strong>{review.name||'Customer'}</strong>{dateLabel&&<span>{dateLabel}</span>}</div>
-        </article>
-      })}
-    </div>
+function ProductReviews(){
+  return <section className="fk-reviews" id="ratings-reviews" aria-label="Ratings and reviews">
+    <Img src="/images/product-ratings-reviews.png" alt="Ratings & Reviews with a 4.1-star rating, rating breakdown and customer reviews." width={472} height={1159} loading="lazy" decoding="async"/>
   </section>
 }
 function Header({count,detail=false}){
@@ -213,7 +160,9 @@ function HomePage({products}){
         <span className="fk-category-icon"><Img src={image} alt={label} loading="lazy"/></span>
       </div>})}
     </div>
-    <section className="fk-banner"><div className="fk-banner-stars"/><div className="fk-banner-copy"><span>THE BIG</span><strong>BILLION</strong><b>DAYS</b></div><h2>Sale is Live</h2><button type="button">Shop Now</button><div className="fk-banner-bank"><b>HDFC BANK</b><span>10% Instant Discount<br/><small>On Debit/Credit Cards &amp; EASYEMI</small></span></div></section>
+    <section className="fk-banner" aria-label="Festive shopping sale">
+      <Img src="/images/big-billion-days-banner.webp" alt="Festive sale banner" width={413} height={193} fetchPriority="high"/>
+    </section>
     <section className="fk-deals"><header><strong>Deals of the Day</strong><span><Clock3 size={15}/> {String(countdown.minutes).padStart(2,'0')}:{countdown.seconds}</span><button type="button">SALE IS LIVE</button></header><div className="fk-deal-grid">{products.map(product=><ProductCard key={product.id} product={product}/>)}</div></section>
   </main>
 }
@@ -231,29 +180,34 @@ function ProductPage({products,cart,onAdd}){
     <div className="fk-trending">★ <span>25800 people ordered this recently</span></div><h4 className="fk-offer-count">Offer ends in <b>{offerCountdown.minutes}m {offerCountdown.seconds}s</b></h4>
     <div className="fk-delivery"><Truck size={27}/><div><strong>FREE Delivery|</strong> <span>Delivery by Wed, Dec 30</span><small>If ordered within <b>{offerCountdown.minutes}m {offerCountdown.seconds}s</b></small></div></div>
     <section className="fk-description"><div className="fk-about"><h2>About this item</h2><p>{product.title} is listed in the {product.category} category.</p>{productSpecs.length?<ul>{productSpecs.map(([key,value])=><li key={key}><strong>{key}:</strong> {value}</li>)}</ul>:<p>Product specifications have not been added yet.</p>}</div></section>
-    <ProductReviews product={product}/>
+    <ProductReviews/>
     {rec.length>0&&<section className="fk-recommended"><header><h3>You may also like</h3><div><button disabled><ChevronLeft size={17}/></button><button><ChevronRight size={17}/></button></div></header><div className="fk-recommended-track">{rec.slice(0,8).map(p=><div className="fk-recommended-card" key={p.id}><Link to={`/product-details/${p.id}`}><Img src={p.image} alt={p.title}/><span>{p.title}</span></Link><div><strong>{money(p.price)}</strong><del>{money(p.originalPrice)}</del></div><button onClick={()=>onAdd(p.id)}>Add to Cart</button></div>)}</div></section>}
-    <div className="fk-detail-actions"><button type="button" onClick={()=>onAdd(product.id)}>Add to Cart</button><button type="button" onClick={()=>{if(qty===0)onAdd(product.id);navigate('/checkout')}}>Buy Now</button></div>
+    <div className="fk-detail-actions"><button type="button" disabled={!available} onClick={()=>onAdd(product.id)}>Add to Cart</button><button type="button" disabled={product.stock<1} onClick={()=>navigate(`/checkout?product=${encodeURIComponent(product.id)}`)}>Buy Now</button></div>
   </main>
 }
-function CartPage({lines,subtotal,onQty,onRemove}){return <main className="container cart-page"><Link className="back-link" to="/"><ArrowLeft size={17}/> Continue shopping</Link><h1>Shopping cart</h1>{!lines.length?<div className="empty"><ShoppingBag size={52} strokeWidth={1.4}/><h2>Your cart is empty</h2><p>Add something you like to get started.</p><Link className="primary" to="/">Shop now <ArrowRight size={17}/></Link></div>:<div className="cart-layout"><div className="cart-lines">{lines.map(({product,qty})=><article className="cart-item" key={product.id}><Link to={`/products/${product.id}`}><Img src={product.image} alt={product.title} className="cart-img"/></Link><div className="cart-info"><Link to={`/products/${product.id}`}><h3>{product.title}</h3></Link><Price product={product}/><div className="cart-control"><div className="stepper"><button aria-label={`Decrease ${product.title} quantity`} disabled={qty<=1} onClick={()=>onQty(product.id,qty-1)}><Minus size={16}/></button><span>{qty}</span><button disabled={qty>=product.stock} aria-label={`Increase ${product.title} quantity`} onClick={()=>onQty(product.id,qty+1)}><Plus size={16}/></button></div><button className="remove" onClick={()=>onRemove(product.id)}><Trash2 size={15}/> Remove</button></div></div><strong className="line-total">{money(product.price*qty)}</strong></article>)}</div><aside className="summary"><h2>Order summary</h2><div><span>Items ({lines.reduce((n,l)=>n+l.qty,0)})</span><strong>{money(subtotal)}</strong></div><div><span>Delivery</span><span>Not configured</span></div><div className="total"><span>Subtotal</span><strong>{money(subtotal)}</strong></div><Link className="primary full" to="/checkout">Proceed to checkout <ArrowRight size={18}/></Link><small>No payment or real order will be processed.</small></aside></div>}</main>}
-function CheckoutPage({lines,subtotal,onFinish}){const [done,setDone]=useState(false);return <main className="container checkout"><Link className="back-link" to="/cart"><ArrowLeft size={17}/> Back to cart</Link>{done?<div className="empty"><CheckCircle2 size={54}/><h1>Demo checkout complete</h1><p>No real order was placed and no personal or payment information was collected.</p><Link className="primary" to="/">Back to home</Link></div>:<><h1>Checkout preview</h1><div className="checkout-grid"><section className="panel"><h2>Delivery address</h2><div className="notice"><ShieldCheck size={22}/><p>This catalog is an editable demo. Address entry is disabled until a real, secure order backend is connected. Do not enter personal details.</p></div><div className="form-grid preview-form">{['Full name','Mobile number','Pincode','City','State','House / building','Road / area'].map(label=><label key={label}>{label}<input disabled placeholder="Not collected in demo"/></label>)}</div></section><aside className="summary"><h2>Your items</h2>{lines.map(({product,qty})=><div key={product.id}><span>{product.title} × {qty}</span><strong>{money(product.price*qty)}</strong></div>)}<div className="total"><span>Subtotal</span><strong>{money(subtotal)}</strong></div><button className="primary full" disabled={!lines.length} onClick={()=>{setDone(true);onFinish()}}>Finish demo checkout <ArrowRight size={18}/></button><small>Simulation only — no payment, no delivery.</small></aside></div></>}</main>}
+function CartPage({lines,subtotal,onQty,onRemove}){return <main className="container cart-page"><Link className="back-link" to="/"><ArrowLeft size={17}/> Continue shopping</Link><h1>Shopping cart</h1>{!lines.length?<div className="empty"><ShoppingBag size={52} strokeWidth={1.4}/><h2>Your cart is empty</h2><p>Add something you like to get started.</p><Link className="primary" to="/">Shop now <ArrowRight size={17}/></Link></div>:<div className="cart-layout"><div className="cart-lines">{lines.map(({product,qty})=><article className="cart-item" key={product.id}><Link to={`/products/${product.id}`}><Img src={product.image} alt={product.title} className="cart-img"/></Link><div className="cart-info"><Link to={`/products/${product.id}`}><h3>{product.title}</h3></Link><Price product={product}/><div className="cart-control"><div className="stepper"><button aria-label={`Decrease ${product.title} quantity`} disabled={qty<=1} onClick={()=>onQty(product.id,qty-1)}><Minus size={16}/></button><span>{qty}</span><button disabled={qty>=product.stock} aria-label={`Increase ${product.title} quantity`} onClick={()=>onQty(product.id,qty+1)}><Plus size={16}/></button></div><button className="remove" onClick={()=>onRemove(product.id)}><Trash2 size={15}/> Remove</button></div></div><strong className="line-total">{money(product.price*qty)}</strong></article>)}</div><aside className="summary"><h2>Order summary</h2><div><span>Items ({lines.reduce((n,l)=>n+l.qty,0)})</span><strong>{money(subtotal)}</strong></div><div><span>Delivery</span><span>Free</span></div><div className="total"><span>Subtotal</span><strong>{money(subtotal)}</strong></div><Link className="primary full" to="/checkout">Proceed to checkout <ArrowRight size={18}/></Link><small>Pay securely with Cashfree at checkout.</small></aside></div>}</main>}
 function Footer({store}){return <footer className="footer"><div className="container footer-inner"><div><strong>{store.name}</strong><p>{store.tagline}</p></div><span>Customizable demo storefront</span><Link to="/admin"><Pencil size={15}/> Edit store</Link></div></footer>}
 export default function App(){
   const [products,setProducts]=usePersist('vd-market.products.v5',defaultProducts); const [store,setStore]=usePersist('vd-market.store.v5',defaultStore); const [cart,setCart]=usePersist('vd-market.cart.v5',{}); const [toast,setToast]=useState(''); const location=useLocation();
   const lines=Object.entries(cart).map(([id,qty])=>({product:products.find(p=>p.id===id),qty})).filter(l=>l.product&&l.qty>0).map(l=>({...l,qty:Math.min(l.qty,l.product.stock)})).filter(l=>l.qty>0); const subtotal=lines.reduce((v,l)=>v+l.product.price*l.qty,0); const count=lines.reduce((v,l)=>v+l.qty,0);
+  const buyNowId=new URLSearchParams(location.search).get('product');
+  const buyNowProduct=products.find(product=>product.id===buyNowId&&product.stock>0);
+  const checkoutLines=buyNowId?(buyNowProduct?[{product:buyNowProduct,qty:1}]:[]):lines;
+  const isCheckout=location.pathname==='/checkout'||location.pathname==='/payment-status';
   useEffect(()=>{window.scrollTo(0,0)},[location.pathname]); useEffect(()=>{document.title='Flipkart — Home & Everyday'},[store]); useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(''),2400);return()=>clearTimeout(t)},[toast]);
   function add(id){const p=products.find(x=>x.id===id);if(!p||p.stock<1)return;setCart(prev=>({...prev,[id]:Math.min(p.stock,(prev[id]||0)+1)}));setToast('Added to your cart');}
   function qty(id,n){const p=products.find(x=>x.id===id);if(p)setCart(prev=>({...prev,[id]:Math.max(1,Math.min(p.stock,n))}));}
   function remove(id){setCart(prev=>{const next={...prev};delete next[id];return next});setToast('Item removed');}
+  function paid(purchasedItems){setCart(previous=>{const next={...previous};for(const item of purchasedItems||[]){if(!next[item.id])continue;const remaining=next[item.id]-item.quantity;if(remaining>0)next[item.id]=remaining;else delete next[item.id]}return next});}
   return <div className={`app fk-app ${location.pathname === '/admin' ? 'admin-shell' : 'store-shell'} ${location.pathname.startsWith('/product-details/')?'detail-shell':''}`}>
-    {location.pathname !== '/admin' && <Header count={count} detail={location.pathname.startsWith('/product-details/')||location.pathname.startsWith('/products/')}/>}
+    {location.pathname !== '/admin' && !isCheckout && <Header count={count} detail={location.pathname.startsWith('/product-details/')||location.pathname.startsWith('/products/')}/>}
     <Routes>
       <Route path="/" element={<HomePage store={store} products={products}/>}/>
       <Route path="/product-details/:id" element={<ProductPage products={products} cart={cart} onAdd={add}/>}/>
       <Route path="/products/:id" element={<ProductPage products={products} cart={cart} onAdd={add}/>}/>
       <Route path="/cart" element={<CartPage lines={lines} subtotal={subtotal} onQty={qty} onRemove={remove}/>}/>
-      <Route path="/checkout" element={<CheckoutPage lines={lines} subtotal={subtotal} onFinish={()=>setCart({})}/>}/>
+      <Route path="/checkout" element={<CheckoutPage key={buyNowId||'cart'} lines={checkoutLines} clearCartOnSuccess={!buyNowId} onPaid={paid}/>}/>
+      <Route path="/payment-status" element={<PaymentStatusPage onPaid={paid}/>}/>
       <Route path="/admin" element={<Admin products={products} store={store} setProducts={setProducts} setStore={setStore}/>}/>
       <Route path="*" element={<main className="container empty"><h1>Page not found</h1><Link className="primary" to="/">Return to home</Link></main>}/>
     </Routes>
