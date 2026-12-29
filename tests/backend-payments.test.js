@@ -96,6 +96,70 @@ test('production refuses local storage, missing APP_URL and insecure deployment 
   }
 });
 
+test('LAN checkout accepts the private address serving the request and keeps payment returns on that origin', async () => {
+  const store = new MemoryStore();
+  const provider = mockProvider({ store });
+  const handler = createCheckoutHandler({ env: { ...env, APP_URL: 'http://localhost:5173' }, catalog, store, fetchImpl: provider.fetchImpl });
+  const headers = { origin: 'http://192.168.31.216:5173', host: '192.168.31.216:5173', 'sec-fetch-site': 'same-origin' };
+  const quote = await request(handler, 'quote', { items: [{ id: '1', quantity: 2 }] }, { headers });
+  assert.equal(quote.status, 200);
+  assert.equal(quote.body.total, 556);
+  const created = await request(handler, 'orders', details(), { headers });
+  assert.equal(created.status, 200);
+  const payload = JSON.parse(provider.calls[0].options.body);
+  assert.equal(payload.order_meta.return_url, `http://192.168.31.216:5173/payment-status?order_id=${created.body.orderId}`);
+  assert.equal(payload.order_meta.notify_url, undefined);
+});
+
+test('development accepts matching loopback/private origins and rejects a different host, port or forwarded host', async () => {
+  const handler = createCheckoutHandler({ env: {}, catalog, store: new MemoryStore() });
+  const body = { items: [{ id: '1', quantity: 1 }] };
+  for (const host of ['localhost:5174', '127.0.0.1:5174', '192.168.31.216:5173', '10.0.0.8:5173', '172.16.0.2:5173', '[::1]:5173', '[fd00::12]:5173']) {
+    assert.equal((await request(handler, 'quote', body, { headers: { origin: `http://${host}`, host } })).status, 200, host);
+  }
+  for (const headers of [
+    { origin: 'http://192.168.31.216:5173', host: 'localhost:5173' },
+    { origin: 'http://192.168.31.216:5174', host: '192.168.31.216:5173' },
+    { origin: 'http://192.168.31.215:5173', host: '192.168.31.216:5173' },
+    { origin: 'http://attacker.example:5173', host: 'attacker.example:5173', 'sec-fetch-site': 'same-origin' },
+    { origin: 'http://192.168.31.216:5173', host: 'localhost:5173', 'x-forwarded-host': '192.168.31.216:5173' },
+    { origin: 'http://192.168.31.216:5173', host: '192.168.31.216:5173', 'sec-fetch-site': 'cross-site' },
+  ]) assert.equal((await request(handler, 'quote', body, { headers })).status, 403);
+});
+
+test('an explicit private HTTP APP_URL is valid only for local sandbox development', async () => {
+  for (const override of [{}, { NODE_ENV: 'production' }, { CASHFREE_ENV: 'production' }, { VERCEL: '1' }]) {
+    const handler = createCheckoutHandler({ env: { ...env, APP_URL: 'http://192.168.31.216:5173', ...override }, catalog, store: new MemoryStore() });
+    const config = await request(handler, 'config', undefined, { method: 'GET' });
+    assert.equal(config.body.enabled, Object.keys(override).length === 0);
+  }
+});
+
+test('Vercel trusts only server-configured deployment domains and preserves each trusted checkout origin', async () => {
+  const deploymentEnv = { ...env, APP_URL: '', VERCEL: '1', VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'vdflipkart.vercel.app', VERCEL_URL: 'vdflipkart-test-project.vercel.app', VERCEL_BRANCH_URL: 'vdflipkart-git-main-project.vercel.app' };
+  const store = new MemoryStore();
+  const provider = mockProvider({ store });
+  const handler = createCheckoutHandler({ env: deploymentEnv, catalog, store, fetchImpl: provider.fetchImpl });
+  assert.equal((await request(handler, 'config', undefined, { method: 'GET' })).body.enabled, true);
+  for (const host of [deploymentEnv.VERCEL_PROJECT_PRODUCTION_URL, deploymentEnv.VERCEL_URL, deploymentEnv.VERCEL_BRANCH_URL]) {
+    const created = await request(handler, 'orders', details(), { headers: { origin: `https://${host}`, host, 'sec-fetch-site': 'same-origin' } });
+    assert.equal(created.status, 200);
+    const payload = JSON.parse(provider.calls.at(-1).options.body);
+    assert.equal(payload.order_meta.return_url, `https://${host}/payment-status?order_id=${created.body.orderId}`);
+    assert.equal(payload.order_meta.notify_url, `https://${host}/api/checkout/webhook`);
+  }
+  for (const origin of ['https://attacker.example', 'https://vdflipkart.vercel.app.attacker.example', 'https://unrelated.vercel.app', 'http://192.168.31.216:5173']) {
+    assert.equal((await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] }, { headers: { origin, host: new URL(origin).host } })).status, 403);
+  }
+});
+
+test('an invalid production APP_URL does not block quotes from a trusted Vercel domain or enable payment', async () => {
+  const handler = createCheckoutHandler({ env: { ...env, APP_URL: 'http://localhost:5173', VERCEL: '1', VERCEL_PROJECT_PRODUCTION_URL: 'vdflipkart.vercel.app' }, catalog, store: new MemoryStore() });
+  assert.equal((await request(handler, 'config', undefined, { method: 'GET' })).body.enabled, false);
+  const quote = await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] }, { headers: { origin: 'https://vdflipkart.vercel.app', host: 'vdflipkart.vercel.app' } });
+  assert.equal(quote.status, 200);
+});
+
 test('malformed input, unsupported content type, cross-site requests and excess body size are rejected', async () => {
   const handler = createCheckoutHandler({ env, catalog, store: new MemoryStore() });
   assert.equal((await request(handler, 'quote', null, { raw: '{broken' })).status, 400);

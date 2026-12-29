@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ArrowLeft, Check, CheckCircle2, ChevronRight, CreditCard, LoaderCircle, LockKeyhole, MapPin, Package, ShieldCheck, ShoppingBag, TriangleAlert } from 'lucide-react';
 import { money, safeImage } from './store';
+import { createCheckoutIdempotencyKey } from './payment-utils.js';
 import './checkout.css';
 
 const pendingKey = orderId => `vd-market.cashfree.order.${orderId}`;
@@ -214,7 +215,7 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
         address: { line1: address.line1.trim(), line2: address.line2.trim(), city: address.city.trim(), state: address.state.trim(), pincode: address.pincode },
       };
       const fingerprint = JSON.stringify(payload);
-      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, idempotencyKey: crypto.randomUUID() };
+      if (attempt.current?.fingerprint !== fingerprint) attempt.current = { fingerprint, idempotencyKey: createCheckoutIdempotencyKey() };
       const order = createdOrder || await requestJson('/api/checkout/orders', {
         method: 'POST',
         body: JSON.stringify({ ...payload, idempotencyKey: attempt.current.idempotencyKey }),

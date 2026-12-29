@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { parseCatalog } from '../src/catalog-parser.js';
 import { makeOrderStore } from './order-store.js';
@@ -26,25 +27,52 @@ function text(value, label, minimum, maximum, optional = false) {
   return value.trim();
 }
 
-function originFor(env) {
-  const production = Boolean(env.VERCEL || env.NODE_ENV === 'production' || env.CASHFREE_ENV === 'production');
-  if (!env.APP_URL && production) return null;
+const isProduction = env => Boolean(env.VERCEL || env.NODE_ENV === 'production' || env.CASHFREE_ENV === 'production');
+
+function isLocalHostname(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host === '::1') return true;
+  if (isIP(host) === 4) {
+    const [first, second] = host.split('.').map(Number);
+    return first === 127 || first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
+  }
+  return isIP(host) === 6 && /^(fc|fd)/.test(host);
+}
+
+function parseOrigin(value, allowLocalHttp = false) {
   try {
-    const url = new URL(env.APP_URL || 'http://localhost:5173');
-    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback && !production)) || url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) return null;
+    const url = new URL(value);
+    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && allowLocalHttp && isLocalHostname(url.hostname))) || url.username || url.password || url.search || url.hash || url.pathname !== '/') return null;
     return url.origin;
   } catch { return null; }
+}
+
+function vercelOrigins(env) {
+  if (!env.VERCEL) return [];
+  const domains = env.VERCEL_ENV === 'preview'
+    ? [env.VERCEL_BRANCH_URL, env.VERCEL_URL, env.VERCEL_PROJECT_PRODUCTION_URL]
+    : [env.VERCEL_PROJECT_PRODUCTION_URL, env.VERCEL_URL, env.VERCEL_BRANCH_URL];
+  return domains.filter(value => typeof value === 'string' && /^[a-z0-9.-]+$/i.test(value))
+    .map(domain => parseOrigin(`https://${domain}`)).filter(Boolean);
+}
+
+function originFor(env) {
+  if (env.APP_URL?.trim()) return parseOrigin(env.APP_URL.trim(), !isProduction(env));
+  return vercelOrigins(env)[0] || (isProduction(env) ? null : 'http://localhost:5173');
 }
 
 function checkOrigin(req, env) {
   if (req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'ORIGIN_NOT_ALLOWED', 'Open checkout from this store.');
   const supplied = req.headers.origin;
-  if (!supplied) return;
-  const expected = originFor(env);
-  if (supplied === expected) return;
-  if (!env.VERCEL && env.NODE_ENV !== 'production' && env.CASHFREE_ENV !== 'production') {
-    try { const url = new URL(supplied); if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return; } catch { /* Reject below. */ }
+  if (!supplied) return originFor(env);
+  const parsed = parseOrigin(supplied, !isProduction(env));
+  if (parsed && [originFor(env), ...vercelOrigins(env)].includes(parsed)) return parsed;
+  if (parsed && !isProduction(env) && isLocalHostname(new URL(parsed).hostname)) {
+    // Only the private address actually serving this request is trusted. A
+    // different private IP/port or an untrusted forwarded host is not enough.
+    const protocol = req.socket?.encrypted ? 'https:' : 'http:';
+    const servingOrigin = parseOrigin(`${protocol}//${req.headers.host}`, true);
+    if (parsed === servingOrigin) return parsed;
   }
   throw new HttpError(403, 'ORIGIN_NOT_ALLOWED', 'Open checkout from this store.');
 }
@@ -174,24 +202,24 @@ export function createCheckoutHandler({ env = process.env, fetchImpl = fetch, ca
   function sessionResponse(order) {
     return { orderId: order.orderId, paymentSessionId: order.paymentSessionId, orderToken: order.orderToken, mode: order.mode, total: order.total, currency: order.currency };
   }
-  async function createOrder(body) {
+  async function createOrder(body, checkoutOrigin) {
     const config = configuration();
     if (!config.enabled) unavailable(config.message);
     const checkout = validateCheckout(body, await getCatalog());
     // An order ID is public after redirect; it must not reveal the retry key.
     const orderId = 'vd_' + hash(`${config.mode}:${body.idempotencyKey.toLowerCase()}`).slice(0, 32);
-    const fingerprint = hash(JSON.stringify(checkout));
+    const fingerprint = hash(JSON.stringify({ ...checkout, checkoutOrigin }));
     return lock(orderId, async () => {
       let order = await getStore().get(orderKey(orderId));
       if (order && order.mode !== config.mode) throw new HttpError(409, 'PAYMENT_MODE_CHANGED', 'The payment environment changed. Start a new checkout.');
       if (order && order.fingerprint !== fingerprint) throw new HttpError(409, 'ORDER_DETAILS_CHANGED', 'The order details changed. Start a new checkout attempt.');
       if (order?.paymentSessionId) return sessionResponse(order);
       if (!order) {
-        order = { ...checkout, orderId, orderToken: randomBytes(32).toString('hex'), fingerprint, mode: config.mode, status: 'PENDING', createdAt: now().toISOString() };
+        order = { ...checkout, checkoutOrigin, orderId, orderToken: randomBytes(32).toString('hex'), fingerprint, mode: config.mode, status: 'PENDING', createdAt: now().toISOString() };
         // Save delivery details before any request can create a payable order.
         if (!(await getStore().set(orderKey(orderId), order, { nx: true }))) throw new HttpError(409, 'ORDER_IN_PROGRESS', 'This order is already being processed. Please retry shortly.');
       }
-      const appUrl = originFor(env);
+      const appUrl = order.checkoutOrigin || originFor(env);
       const customerDetails = { customer_id: 'c' + body.idempotencyKey.replaceAll('-', ''), customer_name: order.customer.name, customer_phone: order.customer.phone, ...(order.customer.email ? { customer_email: order.customer.email } : {}) };
       const orderMeta = { return_url: `${appUrl}/payment-status?order_id=${orderId}` };
       if (appUrl.startsWith('https://')) orderMeta.notify_url = `${appUrl}/api/checkout/webhook`;
@@ -272,8 +300,9 @@ export function createCheckoutHandler({ env = process.env, fetchImpl = fetch, ca
       }
       if (!['/quote', '/orders', '/status', '/webhook'].includes(pathname)) throw new HttpError(404, 'NOT_FOUND', 'Checkout endpoint not found.');
       if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Use POST for this checkout endpoint.'); }
+      let checkoutOrigin;
       if (pathname !== '/webhook') {
-        checkOrigin(req, env);
+        checkoutOrigin = checkOrigin(req, env);
         const storage = getStore();
         if (storage) {
           const ip = env.VERCEL ? (req.headers['x-vercel-forwarded-for'] || req.socket?.remoteAddress || 'unknown') : (req.socket?.remoteAddress || 'local');
@@ -285,7 +314,7 @@ export function createCheckoutHandler({ env = process.env, fetchImpl = fetch, ca
       if (pathname === '/webhook') return send(res, 200, await webhook(req, raw));
       const body = jsonBody(raw);
       if (pathname === '/quote') return send(res, 200, quoteItems(body.items, await getCatalog()));
-      if (pathname === '/orders') return send(res, 200, await createOrder(body));
+      if (pathname === '/orders') return send(res, 200, await createOrder(body, checkoutOrigin));
       return send(res, 200, await orderStatus(body));
     } catch (error) {
       if (error instanceof HttpError) return send(res, error.status, { error: { code: error.code, message: error.message } });

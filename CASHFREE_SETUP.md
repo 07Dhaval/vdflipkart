@@ -10,6 +10,8 @@ The storefront uses a server-created Cashfree order and Cashfree's hosted checko
 4. Run `npm install`, then `npm run dev`. Restart Vite after changing environment settings.
 5. Open the printed URL, choose a product, press **Buy Now**, enter test delivery details, review the order, and proceed to Cashfree.
 
+For another device on the same Wi-Fi, run `npm run dev -- --host 0.0.0.0` and open the Network URL printed by Vite, for example `http://192.168.31.216:5173`. Local sandbox checkout accepts the private address serving that exact request, and payment returns use the same origin. Unrelated origins and different private hosts/ports remain blocked. Restart Vite after updating the checkout server code.
+
 Never put credentials in `src/`, browser storage, a `VITE_` variable, Git, or a chat message. `.env` is ignored by Git. Sandbox and production keys must match the selected mode.
 
 Local sandbox orders are stored in the ignored `.data/orders` directory. This local store is for development. Production and Vercel require durable Redis storage.
@@ -27,6 +29,12 @@ The repository contains a Vercel API function at `api/checkout.js`. The SPA rewr
 | `APP_URL` | Your exact public HTTPS origin, for example `https://shop.example.com` |
 | `UPSTASH_REDIS_REST_URL` | Private Upstash Redis REST endpoint |
 | `UPSTASH_REDIS_REST_TOKEN` | Private read/write REST token for that database |
+
+For the existing deployment, set `APP_URL=https://vdflipkart.vercel.app` in Vercel's **Production** environment. Do not copy the local `http://localhost:5173` value into production. When `APP_URL` is omitted, the server can use the project's trusted `VERCEL_PROJECT_PRODUCTION_URL`, `VERCEL_URL`, and `VERCEL_BRANCH_URL` system variables; these are also used to recognize the project's deployment aliases. Return URLs stay on the trusted origin where checkout was opened, so the browser can read its private payment-status token. See [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables).
+
+The included `vercel.json` selects Vite, runs `npm run build`, and publishes `dist`, while keeping `/api/checkout/*` on the server function. `.vercelignore` excludes local orders, secrets, browser-test profiles, and local build/dependency folders from CLI uploads.
+
+To update this existing site from Vercel, deploy the updated Git commit connected to the project, add the server environment variables above, then open **Deployments → Redeploy**. Environment-variable changes require a new deployment. See [Vercel environment variables](https://vercel.com/docs/environment-variables).
 
 Use a private database with access limited to your application and merchant operators. Order records include delivery details needed to process the purchase. No customer address, email, or phone number is persisted in browser storage.
 
