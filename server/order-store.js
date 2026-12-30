@@ -100,10 +100,17 @@ export class FileOrderStore {
 }
 
 export function makeOrderStore(env, fetchImpl = fetch) {
-  if (env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN) {
-    const url = new URL(env.UPSTASH_REDIS_REST_URL);
+  // Keep each provider URL paired with its own token. Vercel Marketplace uses
+  // KV_REST_API_*; a complete explicit Upstash pair takes precedence.
+  const credentials = env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN
+    ? { url: env.UPSTASH_REDIS_REST_URL, token: env.UPSTASH_REDIS_REST_TOKEN }
+    : env.KV_REST_API_URL && env.KV_REST_API_TOKEN
+      ? { url: env.KV_REST_API_URL, token: env.KV_REST_API_TOKEN }
+      : null;
+  if (credentials) {
+    const url = new URL(credentials.url);
     if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Use a secure Redis REST URL.');
-    return new RedisOrderStore(env.UPSTASH_REDIS_REST_URL, env.UPSTASH_REDIS_REST_TOKEN, fetchImpl);
+    return new RedisOrderStore(credentials.url, credentials.token, fetchImpl);
   }
   if (env.VERCEL || env.NODE_ENV === 'production' || env.CASHFREE_ENV === 'production') return null;
   return new FileOrderStore();

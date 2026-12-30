@@ -2,17 +2,42 @@
 
 The storefront uses a server-created Cashfree order and Cashfree's hosted checkout. Buy Now checks out the selected product; cart checkout uses the cart. The server calculates prices from `src/reference.csv`, saves the delivery order, and verifies payment before showing a paid confirmation. Browser-local catalog edits cannot change the amount charged.
 
+## Fix the reported local / Vercel errors
+
+Sandbox mode with a production Secret Key produces `CASHFREE_ENVIRONMENT_MISMATCH`. For live payments set `CASHFREE_ENV=production` with a matching **Payment Gateway production** App ID and Secret Key. Changing the mode does not provision order storage or update an existing Vercel deployment.
+
+`Secure order storage needs to be configured` means that neither supported Redis REST credential pair is complete. In the Vercel `vdflipkart` project, open **Storage**, create/connect **Upstash Redis**, and select the environments that will run checkout. The integration supplies `KV_REST_API_URL` and `KV_REST_API_TOKEN`; the server accepts these together or a complete `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` pair. Use the read/write token, not the read-only token. See [Vercel Redis setup](https://vercel.com/docs/redis).
+
+Then in **Settings > Environment Variables**, set production Cashfree credentials, `CASHFREE_ENV=production`, `CASHFREE_API_VERSION=2026-01-01`, and `APP_URL=https://vdflipkart.vercel.app`. `.env.vercel.example` is a blank import template. The ignored `.env.vercel` file is only a local preparation file; Vercel does not automatically import it. Update Production and any Preview environment where you intend to accept live payments, then deploy the updated code. Environment changes do not change old deployment URLs. Open the project's current production domain after redeploying. See [Vercel environment variables](https://vercel.com/docs/environment-variables).
+
+Whitelist that production domain in the Cashfree merchant dashboard and configure `https://vdflipkart.vercel.app/api/checkout/webhook`. Do not copy the local HTTP `APP_URL` into Vercel.
+
+For **local live checkout**, this integration requires a public HTTPS origin (for example, a tunnel to Vite), that exact origin in `APP_URL`, and durable Redis credentials. Restart Vite after updating `.env`; its configuration allowlists only the exact HTTPS `APP_URL` hostname for the tunnel. Open checkout through that HTTPS origin, whitelist it with Cashfree, and register its webhook URL. A live checkout on `http://localhost:5173` is intentionally unavailable, although its public order summary can still load. To develop directly on localhost with payments, use separate Sandbox keys and `CASHFREE_ENV=sandbox`. See [Cashfree's integration guide](https://www.cashfree.com/blog/payment-gateway-integration-react-node-js/).
+
+Validate configuration without contacting Cashfree, creating orders, or printing secrets:
+
+```sh
+npm run check:payments
+npm run check:payments -- --file .env.vercel --vercel
+```
+
+On Windows PowerShell, use `npm.cmd` if execution policy blocks `npm.ps1`. A blocked check exits with a nonzero status and explains the missing setting. A ready check validates configuration only; it does not prove provider authentication, Redis connectivity, domain approval, or a completed payment. After deployment, `/api/checkout/config` should report `enabled: true` and `mode: "production"`.
+
+If credentials were previously committed in `.env.example`, removing them from the current file does not remove Git history. Rotate those keys in Cashfree, replace them in private local/Vercel settings, and redeploy. Never paste secrets into a chat or support ticket.
+
 ## Run locally
 
 1. Copy `.env.example` to `.env`.
 2. In the Cashfree merchant dashboard, switch to **Sandbox** and create an App ID and Secret Key.
-3. Set `CASHFREE_APP_ID` and `CASHFREE_SECRET_KEY` in `.env`. Keep `CASHFREE_ENV=sandbox` and `APP_URL=http://localhost:5173`.
+3. Set that matching Sandbox pair in `.env`. Keep `CASHFREE_ENV=sandbox` and `APP_URL=http://localhost:5173`. Never mix a Sandbox App ID with a Production Secret Key.
 4. Run `npm install`, then `npm run dev`. Restart Vite after changing environment settings.
 5. Open the printed URL, choose a product, press **Buy Now**, enter test delivery details, review the order, and proceed to Cashfree.
 
 For another device on the same Wi-Fi, run `npm run dev -- --host 0.0.0.0` and open the Network URL printed by Vite, for example `http://192.168.31.216:5173`. Local sandbox checkout accepts the private address serving that exact request, and payment returns use the same origin. Unrelated origins and different private hosts/ports remain blocked. Restart Vite after updating the checkout server code.
 
 Never put credentials in `src/`, browser storage, a `VITE_` variable, Git, or a chat message. `.env` is ignored by Git. Sandbox and production keys must match the selected mode.
+
+If checkout reports that Cashfree rejected the server credentials, confirm that `CASHFREE_ENV`, `CASHFREE_APP_ID`, and `CASHFREE_SECRET_KEY` all belong to the same Sandbox or Production environment. Recognized Sandbox/Production Secret Key markers that conflict with the selected mode disable payment before a request is sent. Restart Vite after changing `.env`. A 401/403 from Cashfree is reported as a credential-configuration error; other provider failures include the HTTP status in the server response and the server log records only the status/request ID, never payment credentials or request contents. If any live secret was committed or shared, revoke it in Cashfree and issue a replacement.
 
 Local sandbox orders are stored in the ignored `.data/orders` directory. This local store is for development. Production and Vercel require durable Redis storage.
 

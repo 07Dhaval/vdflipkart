@@ -61,13 +61,16 @@ function originFor(env) {
   return vercelOrigins(env)[0] || (isProduction(env) ? null : 'http://localhost:5173');
 }
 
-function checkOrigin(req, env) {
+function checkOrigin(req, env, publicQuote = false) {
   if (req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'ORIGIN_NOT_ALLOWED', 'Open checkout from this store.');
   const supplied = req.headers.origin;
   if (!supplied) return originFor(env);
-  const parsed = parseOrigin(supplied, !isProduction(env));
+  // A local developer can still review public product prices while live
+  // checkout is blocked pending its HTTPS URL and durable storage settings.
+  const allowLocal = !isProduction(env) || (publicQuote && !env.VERCEL && env.NODE_ENV !== 'production');
+  const parsed = parseOrigin(supplied, allowLocal);
   if (parsed && [originFor(env), ...vercelOrigins(env)].includes(parsed)) return parsed;
-  if (parsed && !isProduction(env) && isLocalHostname(new URL(parsed).hostname)) {
+  if (parsed && allowLocal && isLocalHostname(new URL(parsed).hostname)) {
     // Only the private address actually serving this request is trusted. A
     // different private IP/port or an untrusted forwarded host is not enough.
     const protocol = req.socket?.encrypted ? 'https:' : 'http:';
@@ -162,20 +165,42 @@ export function createCheckoutHandler({ env = process.env, fetchImpl = fetch, ca
   let catalogPromise;
   let store;
   let storeInitialized = false;
+  let storageConfigurationInvalid = false;
+  const quoteRates = new Map();
   const getCatalog = () => providedCatalog ? Promise.resolve(providedCatalog) : (catalogPromise ||= readFile(new URL('../src/reference.csv', import.meta.url), 'utf8').then(parseCatalog));
   function getStore() {
     if (providedStore) return providedStore;
-    if (!storeInitialized) { store = makeOrderStore(env, fetchImpl); storeInitialized = true; }
+    if (!storeInitialized) {
+      storeInitialized = true;
+      try { store = makeOrderStore(env, fetchImpl); }
+      catch { storageConfigurationInvalid = true; store = null; }
+    }
     return store;
+  }
+  function allowQuote(key) {
+    const timestamp = now().getTime();
+    const entry = quoteRates.get(key);
+    if (entry && entry.expires > timestamp) return ++entry.count <= 90;
+    if (quoteRates.size >= 2048) {
+      for (const [name, item] of quoteRates) if (item.expires <= timestamp) quoteRates.delete(name);
+      if (quoteRates.size >= 2048) quoteRates.delete(quoteRates.keys().next().value);
+    }
+    quoteRates.set(key, { count: 1, expires: timestamp + 60000 });
+    return true;
   }
   function configuration() {
     const mode = env.CASHFREE_ENV || 'sandbox';
+    const secretEnvironment = /(?:^|_)ma_(test|prod)_/i.exec(env.CASHFREE_SECRET_KEY || '')?.[1]?.toLowerCase();
+    const secretModeMismatch = secretEnvironment && ((mode === 'sandbox' && secretEnvironment === 'prod') || (mode === 'production' && secretEnvironment === 'test'));
+    const testAppInProduction = mode === 'production' && /^TEST/i.test(env.CASHFREE_APP_ID || '');
     let message = '';
-    if (!['sandbox', 'production'].includes(mode)) message = 'The payment environment is not configured correctly.';
-    else if (!env.CASHFREE_APP_ID || !env.CASHFREE_SECRET_KEY) message = 'Online payments are being set up. Please try again later.';
-    else if (!originFor(env)) message = 'The checkout website URL needs to be configured.';
-    else if (!getStore()) message = 'Secure order storage needs to be configured.';
-    return { enabled: !message, mode, ...(message ? { message } : {}), currency: 'INR', shippingAmount: 0 };
+    let setupCode;
+    if (!['sandbox', 'production'].includes(mode)) { message = 'The payment environment is not configured correctly.'; setupCode = 'PAYMENT_ENVIRONMENT_INVALID'; }
+    else if (!env.CASHFREE_APP_ID || !env.CASHFREE_SECRET_KEY) { message = 'Online payments are being set up. Please try again later.'; setupCode = 'CASHFREE_KEYS_MISSING'; }
+    else if (secretModeMismatch || testAppInProduction) { message = 'Cashfree environment and API keys do not match. Set CASHFREE_ENV, App ID, and Secret Key from the same Sandbox or Production environment.'; setupCode = 'CASHFREE_ENVIRONMENT_MISMATCH'; }
+    else if (!originFor(env)) { message = 'The checkout website URL needs to be configured.'; setupCode = 'CHECKOUT_URL_INVALID'; }
+    else if (!getStore()) { message = 'Secure order storage needs to be configured.'; setupCode = storageConfigurationInvalid ? 'ORDER_STORAGE_INVALID' : 'ORDER_STORAGE_MISSING'; }
+    return { enabled: !message, mode, ...(message ? { message, setupCode } : {}), currency: 'INR', shippingAmount: 0 };
   }
   async function cashfree(pathname, options = {}) {
     const config = configuration();
@@ -189,7 +214,15 @@ export function createCheckoutHandler({ env = process.env, fetchImpl = fetch, ca
         signal: AbortSignal.timeout(15000),
       });
     } catch { throw new HttpError(502, 'PAYMENT_SERVICE_UNAVAILABLE', 'Cashfree is taking longer than expected. Please retry this order.'); }
-    if (!response.ok) throw new HttpError(502, 'PAYMENT_SERVICE_ERROR', 'Cashfree could not process this request. Please try again.');
+    if (!response.ok) {
+      const status = response.status;
+      const requestId = response.headers?.get?.('x-request-id') || response.headers?.get?.('x-cf-request-id') || undefined;
+      console.error('Cashfree request rejected', { status, requestId });
+      if (status === 401 || status === 403) {
+        throw new HttpError(502, 'CASHFREE_CREDENTIALS_REJECTED', 'Cashfree rejected the server credentials. Use an App ID and Secret Key from the same Cashfree environment (Sandbox or Production). No payment was started.');
+      }
+      throw new HttpError(502, 'PAYMENT_SERVICE_ERROR', `Cashfree rejected this request (HTTP ${status}). Check the Cashfree server configuration and try again.`);
+    }
     try { return await response.json(); } catch { throw new HttpError(502, 'PAYMENT_SERVICE_ERROR', 'Cashfree returned an invalid response. Please try again.'); }
   }
   const orderKey = id => 'order:' + id;
@@ -302,13 +335,18 @@ export function createCheckoutHandler({ env = process.env, fetchImpl = fetch, ca
       if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Use POST for this checkout endpoint.'); }
       let checkoutOrigin;
       if (pathname !== '/webhook') {
-        checkoutOrigin = checkOrigin(req, env);
-        const storage = getStore();
-        if (storage) {
-          const ip = env.VERCEL ? (req.headers['x-vercel-forwarded-for'] || req.socket?.remoteAddress || 'unknown') : (req.socket?.remoteAddress || 'local');
-          const maximum = pathname === '/orders' ? 10 : 90;
-          if (!(await storage.limit(hash(String(ip)) + ':' + pathname, maximum, 60))) { res.setHeader('Retry-After', '60'); throw new HttpError(429, 'TOO_MANY_REQUESTS', 'Please wait a moment before trying again.'); }
+        checkoutOrigin = checkOrigin(req, env, pathname === '/quote');
+        const ip = env.VERCEL ? (req.headers['x-vercel-forwarded-for'] || req.socket?.remoteAddress || 'unknown') : (req.socket?.remoteAddress || 'local');
+        const key = hash(String(ip)) + ':' + pathname;
+        // Public catalog quotes must remain available while private order
+        // storage is being configured or is temporarily unreachable.
+        let allowed;
+        if (pathname === '/quote') allowed = allowQuote(key);
+        else {
+          const storage = getStore();
+          allowed = storage ? await storage.limit(key, pathname === '/orders' ? 10 : 90, 60) : true;
         }
+        if (!allowed) { res.setHeader('Retry-After', '60'); throw new HttpError(429, 'TOO_MANY_REQUESTS', 'Please wait a moment before trying again.'); }
       }
       const raw = await readBody(req);
       if (pathname === '/webhook') return send(res, 200, await webhook(req, raw));

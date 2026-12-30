@@ -86,6 +86,103 @@ test('missing credentials disable payment while quote remains available', async 
   assert.equal(order.status, 503);
 });
 
+test('recognized Cashfree credential markers prevent mixed-environment payment attempts', async () => {
+  let providerCalls = 0;
+  const handler = createCheckoutHandler({
+    env: { ...env, CASHFREE_ENV: 'sandbox', CASHFREE_APP_ID: 'TEST_app', CASHFREE_SECRET_KEY: 'cfsk_ma_prod_placeholder' },
+    catalog,
+    store: new MemoryStore(),
+    fetchImpl: async () => { providerCalls++; assert.fail('Mismatched credentials must not be sent to Cashfree.'); },
+  });
+  const config = await request(handler, 'config', undefined, { method: 'GET' });
+  assert.equal(config.body.enabled, false);
+  assert.equal(config.body.setupCode, 'CASHFREE_ENVIRONMENT_MISMATCH');
+  assert.match(config.body.message, /same Sandbox or Production environment/);
+  assert.equal((await request(handler, 'orders', details())).status, 503);
+  assert.equal(providerCalls, 0);
+});
+
+test('invalid Redis configuration disables payments safely without hiding public quotes', async () => {
+  for (const url of ['not-a-url', 'http://redis.example', 'https://user:password@redis.example']) {
+    let calls = 0;
+    const handler = createCheckoutHandler({
+      env: { ...env, VERCEL: '1', UPSTASH_REDIS_REST_URL: url, UPSTASH_REDIS_REST_TOKEN: 'test_storage_token' },
+      catalog,
+      fetchImpl: async () => { calls++; throw new Error('Sensitive provider or storage detail'); },
+    });
+    const config = await request(handler, 'config', undefined, { method: 'GET' });
+    assert.equal(config.status, 200);
+    assert.equal(config.body.enabled, false);
+    assert.equal(config.body.setupCode, 'ORDER_STORAGE_INVALID');
+    assert.equal(JSON.stringify(config.body).includes(url), false);
+    const quote = await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] });
+    assert.equal(quote.status, 200);
+    assert.equal(quote.body.total, 278);
+    assert.equal((await request(handler, 'orders', details())).status, 503);
+    assert.equal(calls, 0, 'No provider or storage calls may occur with invalid persistence configuration.');
+  }
+});
+
+test('Vercel without durable storage still serves quotes but cannot create a payable order', async () => {
+  let called = false;
+  const handler = createCheckoutHandler({ env: { ...env, VERCEL: '1' }, catalog, fetchImpl: async () => { called = true; } });
+  const config = await request(handler, 'config', undefined, { method: 'GET' });
+  assert.equal(config.body.enabled, false);
+  assert.equal(config.body.setupCode, 'ORDER_STORAGE_MISSING');
+  assert.equal((await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] })).status, 200);
+  assert.equal((await request(handler, 'orders', details())).status, 503);
+  assert.equal(called, false);
+});
+
+test('Redis authentication and network failures do not affect quotes or permit payment operations', async () => {
+  for (const failure of ['authentication', 'network']) {
+    const storageCalls = [];
+    const handler = createCheckoutHandler({
+      env: { ...env, VERCEL: '1', UPSTASH_REDIS_REST_URL: 'https://redis.example', UPSTASH_REDIS_REST_TOKEN: 'test_storage_token' },
+      catalog,
+      fetchImpl: async url => {
+        assert.equal(url, 'https://redis.example', 'The payment provider must never be called when durable storage fails.');
+        storageCalls.push(url);
+        if (failure === 'network') throw new Error('Sensitive network detail');
+        return { ok: false, status: 401 };
+      },
+    });
+    const quote = await request(handler, 'quote', { items: [{ id: '1', quantity: 2 }] });
+    assert.equal(quote.status, 200);
+    assert.equal(quote.body.total, 556);
+    assert.equal(storageCalls.length, 0);
+    const created = await request(handler, 'orders', details());
+    assert.equal(created.status, 503);
+    assert.equal(created.body.error.code, 'CHECKOUT_UNAVAILABLE');
+    assert.equal(JSON.stringify(created.body).includes('Sensitive'), false);
+    assert.equal((await request(handler, 'status', { orderId: 'vd_unavailable', orderToken: 'a'.repeat(64) })).status, 503);
+    const raw = JSON.stringify({ type: 'PAYMENT_SUCCESS_WEBHOOK', data: { order: { order_id: 'vd_unavailable' }, payment: { cf_payment_id: '1', payment_status: 'SUCCESS' } } });
+    const timestamp = String(Date.now());
+    const signature = createHmac('sha256', env.CASHFREE_SECRET_KEY).update(timestamp).update(raw).digest('base64');
+    assert.equal((await request(handler, 'webhook', undefined, { raw, headers: { 'x-webhook-timestamp': timestamp, 'x-webhook-signature': signature } })).status, 503);
+    const callsAfterFailures = storageCalls.length;
+    assert.equal((await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] })).status, 200);
+    assert.equal(storageCalls.length, callsAfterFailures, 'Public quotes must not perform storage requests.');
+  }
+});
+
+test('public quote limits expire locally while private order limits still use durable storage', async () => {
+  let timestamp = Date.now();
+  let privateLimits = 0;
+  const store = new MemoryStore();
+  store.limit = async () => { privateLimits++; return false; };
+  const handler = createCheckoutHandler({ env, catalog, store, now: () => new Date(timestamp), fetchImpl: async () => { assert.fail('Rate-limited checkout must not contact Cashfree.'); } });
+  for (let index = 0; index < 90; index++) assert.equal((await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] })).status, 200);
+  const blocked = await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers['Retry-After'], '60');
+  assert.equal(privateLimits, 0);
+  timestamp += 60001;
+  assert.equal((await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] })).status, 200);
+  assert.equal((await request(handler, 'orders', details())).status, 429);
+  assert.equal(privateLimits, 1);
+});
+
 test('production refuses local storage, missing APP_URL and insecure deployment URLs', async () => {
   assert.equal(makeOrderStore({ NODE_ENV: 'production' }), null);
   assert.equal(makeOrderStore({ CASHFREE_ENV: 'production' }), null);
@@ -132,6 +229,29 @@ test('an explicit private HTTP APP_URL is valid only for local sandbox developme
     const handler = createCheckoutHandler({ env: { ...env, APP_URL: 'http://192.168.31.216:5173', ...override }, catalog, store: new MemoryStore() });
     const config = await request(handler, 'config', undefined, { method: 'GET' });
     assert.equal(config.body.enabled, Object.keys(override).length === 0);
+  }
+});
+
+test('local live-mode quotes remain available without permitting private payment requests over HTTP', async () => {
+  const liveEnv = { ...env, CASHFREE_ENV: 'production', CASHFREE_APP_ID: 'LIVE_app', CASHFREE_SECRET_KEY: 'cfsk_ma_prod_placeholder', APP_URL: 'http://localhost:5173' };
+  const handler = createCheckoutHandler({ env: liveEnv, catalog, fetchImpl: async () => assert.fail('Local HTTP review must not contact the payment provider.') });
+  const headers = { origin: 'http://localhost:5173', host: 'localhost:5173', 'sec-fetch-site': 'same-origin' };
+  const config = await request(handler, 'config', undefined, { method: 'GET' });
+  assert.equal(config.body.enabled, false);
+  assert.equal(config.body.setupCode, 'CHECKOUT_URL_INVALID');
+  const quote = await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] }, { headers });
+  assert.equal(quote.status, 200);
+  assert.equal(quote.body.total, 278);
+  assert.equal((await request(handler, 'orders', details(), { headers })).status, 403);
+  assert.equal((await request(handler, 'status', {}, { headers })).status, 403);
+  for (const untrusted of [
+    { ...headers, host: 'localhost:5174' },
+    { ...headers, origin: 'http://192.168.1.20:5173' },
+    { ...headers, 'sec-fetch-site': 'cross-site' },
+  ]) assert.equal((await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] }, { headers: untrusted })).status, 403);
+  for (const deployment of [{ VERCEL: '1' }, { NODE_ENV: 'production' }]) {
+    const deployed = createCheckoutHandler({ env: { ...liveEnv, ...deployment }, catalog });
+    assert.equal((await request(deployed, 'quote', { items: [{ id: '1', quantity: 1 }] }, { headers })).status, 403);
   }
 });
 
@@ -221,6 +341,9 @@ test('provider failure retains order for the same-key retry without leaking prov
   const body = details();
   const response = await request(handler, 'orders', body);
   assert.equal(response.status, 502);
+  assert.equal(response.body.error.code, 'CASHFREE_CREDENTIALS_REJECTED');
+  assert.match(response.body.error.message, /same Cashfree environment/);
+  assert.equal(response.body.error.message.includes(env.CASHFREE_SECRET_KEY), false);
   assert.equal(calls, 1);
   assert.equal(JSON.stringify(response.body).includes(env.CASHFREE_SECRET_KEY), false);
   const record = [...store.records.values()].find(value => typeof value === 'object');
@@ -305,7 +428,7 @@ test('switching sandbox to production cannot reuse an old paid order or its chec
   const { body: created } = await request(sandbox, 'orders', body);
   const stored = await store.get('order:' + created.orderId);
   await store.set('order:' + created.orderId, { ...stored, status: 'PAID' });
-  const production = createCheckoutHandler({ env: { ...env, CASHFREE_ENV: 'production' }, catalog, store, fetchImpl: provider.fetchImpl });
+  const production = createCheckoutHandler({ env: { ...env, CASHFREE_ENV: 'production', CASHFREE_APP_ID: 'LIVE_app', CASHFREE_SECRET_KEY: 'cfsk_ma_prod_placeholder' }, catalog, store, fetchImpl: provider.fetchImpl });
   assert.equal((await request(production, 'status', { orderId: created.orderId, orderToken: created.orderToken })).status, 404);
   const { body: live } = await request(production, 'orders', body);
   assert.notEqual(live.orderId, created.orderId);
@@ -351,6 +474,59 @@ test('Redis storage uses atomic claim and expiring rate counters', async () => {
   assert.deepEqual(commands[0].slice(-3), ['NX', 'EX', '60']);
   assert.equal(await store.limit('ip', 10, 60), true);
   assert.equal(commands[1][0], 'EVAL');
+});
+
+test('Redis environment aliases keep URL/token pairs intact and prefer a complete explicit Upstash pair', async () => {
+  const marketplace = { KV_REST_API_URL: 'https://marketplace-redis.example', KV_REST_API_TOKEN: 'test_marketplace_token' };
+  const primary = { UPSTASH_REDIS_REST_URL: 'https://primary-redis.example', UPSTASH_REDIS_REST_TOKEN: 'test_primary_token' };
+  const cases = [
+    { variables: { ...primary, ...marketplace }, url: primary.UPSTASH_REDIS_REST_URL, token: primary.UPSTASH_REDIS_REST_TOKEN },
+    { variables: { ...marketplace, UPSTASH_REDIS_REST_URL: primary.UPSTASH_REDIS_REST_URL }, url: marketplace.KV_REST_API_URL, token: marketplace.KV_REST_API_TOKEN },
+    { variables: { ...marketplace, UPSTASH_REDIS_REST_TOKEN: primary.UPSTASH_REDIS_REST_TOKEN }, url: marketplace.KV_REST_API_URL, token: marketplace.KV_REST_API_TOKEN },
+    { variables: marketplace, url: marketplace.KV_REST_API_URL, token: marketplace.KV_REST_API_TOKEN },
+  ];
+  for (const { variables, url, token } of cases) {
+    let calls = 0;
+    const store = makeOrderStore({ VERCEL: '1', ...variables }, async (requestUrl, options) => {
+      calls++;
+      assert.equal(requestUrl, url);
+      assert.equal(options.headers.Authorization, `Bearer ${token}`);
+      assert.deepEqual(JSON.parse(options.body), ['GET', 'vd:checkout:order:alias']);
+      return { ok: true, json: async () => ({ result: null }) };
+    });
+    assert.ok(store instanceof RedisOrderStore);
+    assert.equal(await store.get('order:alias'), null);
+    assert.equal(calls, 1);
+  }
+});
+
+test('partial Redis pairs are never mixed and an invalid complete primary pair does not silently fall back', async () => {
+  assert.equal(makeOrderStore({ VERCEL: '1', UPSTASH_REDIS_REST_URL: 'https://primary-redis.example', KV_REST_API_TOKEN: 'test_marketplace_token' }), null);
+  assert.equal(makeOrderStore({ VERCEL: '1', UPSTASH_REDIS_REST_TOKEN: 'test_primary_token', KV_REST_API_URL: 'https://marketplace-redis.example' }), null);
+  assert.throws(() => makeOrderStore({ VERCEL: '1', UPSTASH_REDIS_REST_URL: 'http://insecure-primary.example', UPSTASH_REDIS_REST_TOKEN: 'test_primary_token', KV_REST_API_URL: 'https://marketplace-redis.example', KV_REST_API_TOKEN: 'test_marketplace_token' }), /secure Redis REST URL/);
+});
+
+test('Vercel Marketplace KV variables enable configured checkout and preserve durable order rate limits', async () => {
+  const calls = [];
+  const handler = createCheckoutHandler({
+    env: { ...env, VERCEL: '1', KV_REST_API_URL: 'https://marketplace-redis.example', KV_REST_API_TOKEN: 'test_marketplace_token' },
+    catalog,
+    fetchImpl: async (url, options) => {
+      assert.equal(url, 'https://marketplace-redis.example', 'A rate-limited order must not contact Cashfree.');
+      assert.equal(options.headers.Authorization, 'Bearer test_marketplace_token');
+      const command = JSON.parse(options.body);
+      assert.equal(command[0], 'EVAL');
+      calls.push(command);
+      return { ok: true, json: async () => ({ result: 11 }) };
+    },
+  });
+  const config = await request(handler, 'config', undefined, { method: 'GET' });
+  assert.equal(config.status, 200);
+  assert.equal(config.body.enabled, true);
+  assert.equal((await request(handler, 'quote', { items: [{ id: '1', quantity: 1 }] })).status, 200);
+  assert.equal(calls.length, 0, 'Configuration and quotes must not make Redis requests.');
+  assert.equal((await request(handler, 'orders', details())).status, 429);
+  assert.equal(calls.length, 1);
 });
 
 test('development file store persists across instances and supports exclusive claims', async () => {

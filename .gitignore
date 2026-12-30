@@ -2,6 +2,7 @@ node_modules/
 dist/
 .env*
 !.env.example
+!.env.vercel.example
 reference.js
 .data/
 .checks/

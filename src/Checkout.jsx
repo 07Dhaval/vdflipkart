@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, Check, CheckCircle2, ChevronRight, CreditCard, LoaderCircle, LockKeyhole, MapPin, Package, ShieldCheck, ShoppingBag, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle2, ChevronDown, FileText, LoaderCircle, Minus, Package, Plus, ShieldCheck, ShoppingBag, TriangleAlert } from 'lucide-react';
 import { money, safeImage } from './store';
 import { createCheckoutIdempotencyKey } from './payment-utils.js';
 import './checkout.css';
 
 const pendingKey = orderId => `vd-market.cashfree.order.${orderId}`;
-const steps = ['Address', 'Order summary', 'Payment'];
+const steps = ['Address', 'Order Summary', 'Payment'];
+const moneyWithDecimals = amount => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(amount);
 let cashfreeScript;
 
 async function requestJson(url, options = {}) {
@@ -78,11 +79,10 @@ function savePending(order, items, clearCartOnSuccess) {
   } catch { throw new Error('We could not save your payment reference in this browser. Enable browser storage and try again.'); }
 }
 
-function CheckoutHeader({ title = 'Checkout', backTo = '/cart' }) {
+function CheckoutHeader({ title = 'Checkout', backTo = '/cart', onBack, titleRef }) {
   return <header className="cf-checkout-header">
-    <Link to={backTo} aria-label="Go back"><ArrowLeft size={22}/></Link>
-    <h1>{title}</h1>
-    <LockKeyhole size={18} aria-label="Secure checkout"/>
+    {onBack ? <button type="button" onClick={onBack} aria-label="Go back"><ArrowLeft size={23}/></button> : <Link to={backTo} aria-label="Go back"><ArrowLeft size={23}/></Link>}
+    <h1 tabIndex={-1} ref={titleRef}>{title}</h1>
   </header>;
 }
 
@@ -108,16 +108,34 @@ function PriceDetails({ quote }) {
   </section>;
 }
 
-const emptyAddress = { name: '', phone: '', email: '', pincode: '', city: '', state: '', line1: '', line2: '' };
+const indianStates = [
+  'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana',
+  'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur',
+  'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu',
+  'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands',
+  'Chandigarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh',
+  'Lakshadweep', 'Puducherry',
+];
+const emptyAddress = { name: '', phone: '', email: '', pincode: '', city: '', state: 'Andhra Pradesh', line1: '', line2: '' };
+
+function AddressField({ name, label, value, onChange, wide = true, children, ...props }) {
+  return <label className={'cf-outline-field' + (wide ? ' cf-field-wide' : '') + (value ? ' cf-field-filled' : '') + (children ? ' cf-select-field' : '')} htmlFor={'cf-' + name}>
+    {children ? <><select id={'cf-' + name} name={name} value={value} onChange={onChange} {...props}>{children}</select><ChevronDown size={17}/></> : <input id={'cf-' + name} name={name} value={value} onChange={onChange} placeholder=" " {...props}/>}
+    <span>{label}</span>
+  </label>;
+}
 
 export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
   const location = useLocation();
   const productId = new URLSearchParams(location.search).get('product');
-  const backTo = productId ? `/product-details/${encodeURIComponent(productId)}` : '/cart';
-  const itemSignature = JSON.stringify(lines.map(({ product, qty }) => ({ id: product.id, quantity: qty })));
+  const backTo = productId ? '/product-details/' + encodeURIComponent(productId) : '/cart';
+  const incomingSignature = JSON.stringify(lines.map(({ product, qty }) => ({ id: product.id, quantity: qty })));
+  const [checkoutItems, setCheckoutItems] = useState(() => JSON.parse(incomingSignature));
+  const itemSignature = JSON.stringify(checkoutItems);
   const items = useMemo(() => JSON.parse(itemSignature), [itemSignature]);
   const [step, setStep] = useState(0);
   const [address, setAddress] = useState(emptyAddress);
+  const [showEmail, setShowEmail] = useState(false);
   const [quote, setQuote] = useState(null);
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -130,6 +148,7 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
   const submitting = useRef(false);
   const errorRef = useRef(null);
   const headingRef = useRef(null);
+  const emailRef = useRef(null);
   const mounted = useRef(false);
   const paymentRequest = useRef(null);
 
@@ -137,6 +156,10 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
     mounted.current = true;
     return () => { mounted.current = false; paymentRequest.current?.abort(); };
   }, []);
+
+  useEffect(() => {
+    setCheckoutItems(JSON.parse(incomingSignature));
+  }, [incomingSignature]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -161,18 +184,23 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
     paymentRequest.current?.abort();
     submitting.current = false;
     setBusy(false);
-    setStep(0);
     setCreatedOrder(null);
     setNeedsReview(false);
     attempt.current = null;
   }, [itemSignature]);
   useEffect(() => { headingRef.current?.focus(); window.scrollTo(0, 0); }, [step]);
+  useEffect(() => { if (showEmail && step === 1) emailRef.current?.focus(); }, [showEmail, step]);
+
+  function invalidateAttempt() {
+    setCreatedOrder(null);
+    setNeedsReview(false);
+    attempt.current = null;
+  }
 
   function updateAddress(event) {
     const { name, value } = event.target;
     setAddress(previous => ({ ...previous, [name]: ['phone', 'pincode'].includes(name) ? value.replace(/\D/g, '') : value }));
-    setCreatedOrder(null);
-    attempt.current = null;
+    invalidateAttempt();
   }
 
   function continueFromAddress(event) {
@@ -181,8 +209,9 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
     const invalid = [
       ['name', 3, 'Enter your full name using at least 3 characters.'],
       ['city', 2, 'Enter a valid city.'],
-      ['state', 2, 'Enter a valid state.'],
-      ['line1', 5, 'Enter your house number and street using at least 5 characters.'],
+      ['state', 2, 'Choose your state.'],
+      ['line1', 5, 'Enter your house number and building name using at least 5 characters.'],
+      ['line2', 2, 'Enter your road name, area or colony.'],
     ].find(([key, minimum]) => normalized[key].length < minimum);
     if (invalid) { setError(invalid[2]); return; }
     setError('');
@@ -190,16 +219,43 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
     setStep(1);
   }
 
+  function updateQuantity(id, quantity) {
+    if (busy || loading || !quote) return;
+    const product = quote.items.find(item => item.id === id);
+    if (!product || !Number.isInteger(quantity) || quantity < 1 || quantity > product.stock) return;
+    invalidateAttempt();
+    setError('');
+    setLoading(true);
+    setQuote(null);
+    setCheckoutItems(previous => previous.map(item => item.id === id ? { ...item, quantity } : item));
+  }
+
+  function removeItem(id) {
+    if (busy || loading) return;
+    invalidateAttempt();
+    setError('');
+    setLoading(true);
+    setQuote(null);
+    setCheckoutItems(previous => previous.filter(item => item.id !== id));
+  }
+
   function refreshCheckout() {
-    setCreatedOrder(null);
-    setNeedsReview(false);
-    attempt.current = null;
+    invalidateAttempt();
     setStep(1);
+    setLoading(true);
+    setQuote(null);
     setRefresh(value => value + 1);
   }
 
   async function pay() {
-    if (submitting.current || !quote || !config?.enabled || needsReview) return;
+    if (submitting.current || loading || !quote || !config?.enabled || needsReview) return;
+    if (emailRef.current && !emailRef.current.reportValidity()) return;
+    const email = address.email.trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setShowEmail(true);
+      setError('Enter a valid email address or leave the email field empty.');
+      return;
+    }
     submitting.current = true;
     const controller = new AbortController();
     paymentRequest.current = controller;
@@ -211,7 +267,7 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
       if (!mounted.current || controller.signal.aborted) return;
       const payload = {
         items,
-        customer: { name: address.name.trim(), phone: address.phone, email: address.email.trim() },
+        customer: { name: address.name.trim(), phone: address.phone, email },
         address: { line1: address.line1.trim(), line2: address.line2.trim(), city: address.city.trim(), state: address.state.trim(), pincode: address.pincode },
       };
       const fingerprint = JSON.stringify(payload);
@@ -233,8 +289,8 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
       }
       const result = await cashfree.checkout({ paymentSessionId: order.paymentSessionId, redirectTarget: '_self' });
       if (result?.error) throw new Error('Payment was not completed. You can try again with the same order.');
-      // A checkout callback is not proof of payment. Always verify on the server.
-      if (result?.paymentDetails) window.location.assign(`/payment-status?order_id=${encodeURIComponent(order.orderId)}`);
+      // The server remains the only authority for payment success.
+      if (result?.paymentDetails) window.location.assign('/payment-status?order_id=' + encodeURIComponent(order.orderId));
     } catch (problem) {
       if (mounted.current && !controller.signal.aborted) setError(problem.message || 'Payment could not be started. Please try again.');
     } finally {
@@ -250,61 +306,58 @@ export default function CheckoutPage({ lines, clearCartOnSuccess = true }) {
     <div className="cf-state-card"><ShoppingBag size={48}/><h2>Your bag is empty</h2><p>Add a product to continue to checkout.</p><Link className="cf-primary" to="/">Continue shopping</Link></div>
   </main>;
 
-  return <main className="cf-checkout">
-    <CheckoutHeader title={['Delivery address', 'Order summary', 'Payments'][step]} backTo={backTo}/>
+  const activeStep = busy ? 2 : step;
+  const original = quote ? quote.items.reduce((sum, item) => sum + Math.max(item.price, item.originalPrice || item.price) * item.quantity, 0) : 0;
+  const count = quote ? quote.items.reduce((sum, item) => sum + item.quantity, 0) : checkoutItems.reduce((sum, item) => sum + item.quantity, 0);
+
+  return <main className={'cf-checkout cf-checkout-step-' + step} aria-busy={busy}>
+    <CheckoutHeader title={busy ? 'Payment' : step === 0 ? 'Add delivery address' : 'Order Summary'} backTo={backTo} onBack={step === 1 && !busy ? () => { setError(''); setStep(0); } : undefined} titleRef={headingRef}/>
     <ol className="cf-checkout-steps" aria-label="Checkout progress">
-      {steps.map((label, index) => <li key={label} className={index <= step ? 'cf-step-active' : ''} aria-current={step === index ? 'step' : undefined}>
-        <button type="button" disabled={index > step || busy} onClick={() => { setStep(index); setError(''); }}><span>{index < step ? <Check size={13}/> : index + 1}</span>{label}</button>
+      {steps.map((label, index) => <li key={label} className={(index === activeStep ? 'cf-step-active' : '') + (index < activeStep ? ' cf-step-complete' : '')} aria-current={activeStep === index ? 'step' : undefined}>
+        <button type="button" disabled={index > step || busy} onClick={() => { setStep(index); setError(''); }}><span>{index < activeStep ? <Check size={14}/> : index + 1}</span>{label}</button>
       </li>)}
     </ol>
     <div className="cf-checkout-body">
       {(error || needsReview) && <div className="cf-checkout-error" role="alert" tabIndex={-1} ref={errorRef}><TriangleAlert size={19}/><div><p>{error || 'Order details changed. Refresh checkout to review the updated total/payment mode.'}</p>{needsReview ? <button type="button" onClick={refreshCheckout}>Refresh checkout</button> : !quote && <button type="button" onClick={() => setRefresh(value => value + 1)}>Try again</button>}</div></div>}
-      {loading ? <div className="cf-loading" role="status"><LoaderCircle className="cf-spin" size={25}/><p>Getting your order ready…</p></div> : quote && <>
-        {step === 0 && <section className="cf-checkout-card cf-address-card">
-          <h2 tabIndex={-1} ref={headingRef}>Add delivery address</h2>
-          <p className="cf-section-note">Where should we deliver your order?</p>
+      {!loading && quote && step === 1 && config && !config.enabled && <p className="cf-payment-unavailable" role="status">{config.message || 'Online payments are being configured. Please try again shortly.'}</p>}
+      {loading ? <div className="cf-loading" role="status"><LoaderCircle className="cf-spin" size={25}/><p>Getting your order ready?</p></div> : quote && <>
+        {step === 0 ? <section className="cf-address-card" aria-label="Delivery address">
           <form id="cf-address-form" onSubmit={continueFromAddress} className="cf-address-form">
-            <label className="cf-field-wide" htmlFor="cf-name">Full name<input id="cf-name" name="name" autoComplete="shipping name" value={address.name} onChange={updateAddress} minLength={3} maxLength={100} required placeholder="Name of recipient"/></label>
-            <label htmlFor="cf-phone">Mobile number<input id="cf-phone" name="phone" type="tel" inputMode="tel" autoComplete="shipping tel-national" value={address.phone} onChange={updateAddress} pattern="[6-9][0-9]{9}" maxLength={10} required title="Enter a valid 10-digit Indian mobile number" placeholder="10-digit number"/></label>
-            <label htmlFor="cf-pincode">Pincode<input id="cf-pincode" name="pincode" inputMode="numeric" autoComplete="shipping postal-code" value={address.pincode} onChange={updateAddress} pattern="[1-9][0-9]{5}" maxLength={6} required title="Enter a valid 6-digit Indian pincode" placeholder="6-digit pincode"/></label>
-            <label htmlFor="cf-city">City<input id="cf-city" name="city" autoComplete="shipping address-level2" value={address.city} onChange={updateAddress} minLength={2} maxLength={80} required placeholder="City / district"/></label>
-            <label htmlFor="cf-state">State<input id="cf-state" name="state" autoComplete="shipping address-level1" value={address.state} onChange={updateAddress} minLength={2} maxLength={80} required placeholder="State"/></label>
-            <label className="cf-field-wide" htmlFor="cf-line1">House number, building and street<input id="cf-line1" name="line1" autoComplete="shipping address-line1" value={address.line1} onChange={updateAddress} minLength={5} maxLength={200} required placeholder="House / flat no., building, street"/></label>
-            <label className="cf-field-wide" htmlFor="cf-line2">Area / landmark <span>(optional)</span><input id="cf-line2" name="line2" autoComplete="shipping address-line2" value={address.line2} onChange={updateAddress} maxLength={200} placeholder="Area or nearby landmark"/></label>
-            <label className="cf-field-wide" htmlFor="cf-email">Email <span>(optional)</span><input id="cf-email" name="email" type="email" autoComplete="email" value={address.email} onChange={updateAddress} maxLength={100} placeholder="For payment updates"/></label>
+            <AddressField name="name" label="Full Name (Required)*" autoComplete="shipping name" value={address.name} onChange={updateAddress} minLength={3} maxLength={100} required/>
+            <AddressField name="phone" label="Mobile number (Required)*" type="tel" inputMode="tel" autoComplete="shipping tel-national" value={address.phone} onChange={updateAddress} pattern="[6-9][0-9]{9}" maxLength={10} required title="Enter a valid 10-digit Indian mobile number"/>
+            <AddressField name="pincode" label="Pincode (Required)*" inputMode="numeric" autoComplete="shipping postal-code" value={address.pincode} onChange={updateAddress} pattern="[1-9][0-9]{5}" maxLength={6} required title="Enter a valid 6-digit Indian pincode"/>
+            <AddressField name="city" label="City (Required)*" wide={false} autoComplete="shipping address-level2" value={address.city} onChange={updateAddress} minLength={2} maxLength={80} required/>
+            <AddressField name="state" label="State (Required)*" wide={false} autoComplete="shipping address-level1" value={address.state} onChange={updateAddress} required>{indianStates.map(state => <option key={state} value={state}>{state}</option>)}</AddressField>
+            <AddressField name="line1" label="House No., Building Name (Required)*" autoComplete="shipping address-line1" value={address.line1} onChange={updateAddress} minLength={5} maxLength={200} required/>
+            <AddressField name="line2" label="Road name, Area, Colony (Required)*" autoComplete="shipping address-line2" value={address.line2} onChange={updateAddress} minLength={2} maxLength={200} required/>
           </form>
-        </section>}
-
-        {step > 0 && <section className="cf-checkout-card cf-delivery-card">
-          <div className="cf-card-heading"><h2><MapPin size={17}/> Deliver to</h2><button type="button" disabled={busy} onClick={() => setStep(0)}>Change</button></div>
-          <strong>{address.name}</strong>
-          <p>{address.line1}{address.line2 && `, ${address.line2}`}, {address.city}, {address.state} — <b>{address.pincode}</b></p>
-          <p className="cf-delivery-phone">{address.phone}</p>
-        </section>}
-
-        {step === 1 && <section className="cf-checkout-card cf-order-items">
-          <h2 tabIndex={-1} ref={headingRef}>Order summary</h2>
-          {quote.items.map(item => <article className="cf-order-item" key={item.id}>
-            <ProductImage src={item.image} title={item.title}/>
-            <div><h3>{item.title}</h3><p className="cf-item-quantity">Quantity: {item.quantity}</p><div className="cf-item-price"><strong>{money(item.price)}</strong>{item.originalPrice > item.price && <del>{money(item.originalPrice)}</del>}</div><span className="cf-green">{quote.shipping === 0 ? 'Free delivery' : 'Delivery charges included below'}</span></div>
-          </article>)}
-        </section>}
-
-        {step === 2 && <section className="cf-checkout-card cf-payment-card">
-          <h2 tabIndex={-1} ref={headingRef}>Choose payment</h2>
-          <div className="cf-payment-choice"><span className="cf-radio-dot"/><CreditCard size={24}/><div><strong>Pay online</strong><p>UPI, debit / credit cards, net banking &amp; wallets</p></div><span className="cf-payment-check"><Check size={15}/></span></div>
-          <div className="cf-cashfree-note"><ShieldCheck size={22}/><p>Continue to Cashfree to choose your payment method and complete your payment securely.</p></div>
-          {config?.mode === 'sandbox' && <p className="cf-test-mode">Test payment · No live payment will be collected.</p>}
-          {!config?.enabled && <p className="cf-payment-unavailable" role="status">Online payments are being configured. Please try again shortly.</p>}
-        </section>}
-
-        {step > 0 && <PriceDetails quote={quote}/>}
-        <p className="cf-checkout-trust"><ShieldCheck size={20}/><span>Secure payments with Cashfree.<br/>Your payment details stay with the payment provider.</span></p>
+        </section> : <>
+          <section className="cf-delivery-card" aria-label="Delivery address summary">
+            <div className="cf-card-heading"><h2>Deliver to:</h2><button type="button" disabled={busy} onClick={() => { setError(''); setStep(0); }}>Change</button></div>
+            <strong>{address.name}</strong>
+            <p className="cf-delivery-street">{address.line1}, {address.line2}</p>
+            <p className="cf-delivery-city">{address.city}, {address.state} <b>{address.pincode}</b></p>
+            <p className="cf-delivery-phone">{address.phone}</p>
+          </section>
+          <section className="cf-order-items" aria-label="Your cart">
+            <header className="cf-cart-heading"><div><h2>Your Cart</h2><span>{count} {count === 1 ? 'item' : 'items'}</span></div><strong>Subtotal {moneyWithDecimals(quote.subtotal)}</strong></header>
+            {quote.items.map(item => <article className="cf-order-item" key={item.id}>
+              <ProductImage src={item.image} title={item.title}/>
+              <div className="cf-order-item-info"><h3>{item.title}</h3><p className="cf-item-quantity">Quantity: {item.quantity}</p><div className="cf-item-price"><strong>{money(item.price)}</strong>{item.originalPrice > item.price && <del>{money(item.originalPrice)}</del>}</div>
+                <div className="cf-item-actions"><div className="cf-quantity"><button type="button" disabled={busy || item.quantity <= 1} onClick={() => updateQuantity(item.id, item.quantity - 1)} aria-label={'Decrease ' + item.title + ' quantity'}><Minus size={12}/></button><span aria-label="Quantity">{item.quantity}</span><button type="button" disabled={busy || item.quantity >= item.stock} onClick={() => updateQuantity(item.id, item.quantity + 1)} aria-label={'Increase ' + item.title + ' quantity'}><Plus size={12}/></button></div><button type="button" className="cf-remove-item" disabled={busy} onClick={() => removeItem(item.id)} aria-label={'Remove ' + item.title}>Remove</button></div>
+              </div>
+            </article>)}
+          </section>
+          <div className="cf-secure-band"><ShieldCheck size={25}/><p>Your payment is processed securely by Cashfree. Payment details stay with the payment provider.</p></div>
+          <section className="cf-invoice" aria-label="Invoice email"><div className="cf-invoice-row"><span><FileText size={22}/> Invoice</span><button type="button" disabled={busy} onClick={() => setShowEmail(value => !value)}>{showEmail ? 'Close' : address.email ? 'Edit Email' : 'Add Email'}</button></div>{(showEmail || address.email) && <label className="cf-invoice-email" htmlFor="cf-email">Email address (optional)<input id="cf-email" name="email" type="email" autoComplete="email" ref={emailRef} value={address.email} onChange={updateAddress} maxLength={100} disabled={busy} placeholder="For payment updates"/></label>}</section>
+          <PriceDetails quote={quote}/>
+          {config?.mode === 'sandbox' && <p className="cf-test-mode">Test payment ? No live payment will be collected.</p>}
+          {busy && <p className="cf-opening-payment" role="status"><LoaderCircle className="cf-spin" size={17}/> Opening secure Cashfree checkout?</p>}
+        </>}
       </>}
     </div>
-    {quote && !loading && <footer className="cf-checkout-footer">
-      <div><strong>{money(quote.total)}</strong><span>Total payable</span></div>
-      {step === 0 ? <button className="cf-primary" type="submit" form="cf-address-form">Deliver here <ChevronRight size={17}/></button> : step === 1 ? <button className="cf-primary" type="button" onClick={() => { setError(''); setStep(2); }}>Continue <ChevronRight size={17}/></button> : <button className="cf-primary" type="button" disabled={busy || !config?.enabled || needsReview} onClick={pay}>{busy ? <><LoaderCircle className="cf-spin" size={17}/> Please wait…</> : <><LockKeyhole size={16}/> Pay {money(quote.total)}</>}</button>}
+    {quote && !loading && <footer className={'cf-checkout-footer' + (step === 0 ? ' cf-address-footer' : '')}>
+      {step === 0 ? <button className="cf-primary" type="submit" form="cf-address-form">Save Address</button> : <><div>{original > quote.total && <del>{moneyWithDecimals(original)}</del>}<strong>{money(quote.total)}</strong></div><button className="cf-primary" type="button" disabled={busy || !config?.enabled || needsReview} onClick={pay}>{busy ? <><LoaderCircle className="cf-spin" size={16}/> Please wait?</> : 'Continue To Payment'}</button></>}
     </footer>}
   </main>;
 }

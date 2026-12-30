@@ -1,4 +1,17 @@
 # Verification — VD Market expanded edition
+
+## Cashfree checkout integration — 2026-12-29
+
+This section describes the current checkout and supersedes the earlier demo-checkout checks below.
+
+- Production build passed. Vite still reports the existing large-bundle warning.
+- All 17 backend tests passed with mocked Cashfree responses; no real payments or provider API calls were made.
+- Browser checks passed for address → order summary → payment, server-authoritative prices, SDK cancellation, retrying the same order, and disabled final payment when credentials are absent.
+- Pending, expired, and forged success-query flags cannot show a paid confirmation or clear the cart. Verified PAID removes only purchased cart quantities once; a direct Buy Now purchase preserves the existing cart.
+- Browser checks confirmed that amount/mode changes require review before payment opens, customer details are absent from the saved payment-reference record, and private development order files cannot be downloaded.
+- No horizontal document overflow at 320, 375, 480, or 1366px. No browser JavaScript runtime errors during the final smoke test.
+- Live Cashfree account credentials, production domain approval, durable production order storage, and an end-to-end sandbox transaction in the merchant account remain deployment configuration tasks. No deployment was performed.
+
 - Production build passed (React / Vite / Tailwind).
 - 50 unique product IDs and 50 different local WebP catalog photos verified.
 - Browser smoke test: 10 initial products, all 50 loaded through scroll; working 3-slide carousel with six default product photos; next/previous/dots, automatic rotation and pause controls; desktop and mobile render visually inspected.

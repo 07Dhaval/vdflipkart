@@ -5,6 +5,11 @@ import { createCheckoutHandler } from './server/checkout-api.js';
 
 export default defineConfig(({ mode }) => {
   const environment = { ...process.env, ...loadEnv(mode, process.cwd(), '') };
+  let allowedHosts = [];
+  try {
+    const appUrl = new URL(environment.APP_URL?.trim());
+    if (appUrl.protocol === 'https:' && !appUrl.username && !appUrl.password && appUrl.pathname === '/' && !appUrl.search && !appUrl.hash && !appUrl.hostname.startsWith('.') && !appUrl.hostname.includes('*')) allowedHosts = [appUrl.hostname];
+  } catch { /* Invalid APP_URL is reported by the checkout configuration. */ }
   const handler = createCheckoutHandler({ env: environment });
   const mountCheckout = server => {
     server.middlewares.use((request, response, next) => {
@@ -30,6 +35,8 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
+    server: { allowedHosts },
+    preview: { allowedHosts },
     plugins: [react(), tailwindcss(), {
       name: 'checkout-api',
       configResolved(config) {

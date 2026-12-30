@@ -37,7 +37,7 @@ Delivery details are held in the checkout form and saved server-side when an ord
 
 The shared product source is src/reference.csv. The payment server always uses this source to validate product IDs, stock limits, and prices. Browser-local edits in /admin remain local and cannot change the amount charged. Deploy source changes to publish them.
 
-Images supplied in this conversation are stored in public/images/big-billion-days-banner.png and public/images/product-ratings-reviews.png. Add other local files under public/images/ and reference them with /images/ paths.
+The current sale banner is stored in public/images/big-billion-days-banner.webp and the supplied ratings image is in public/images/product-ratings-reviews.png. Add other local files under public/images/ and reference them with /images/ paths.
 
 ## Main files
 
@@ -52,5 +52,7 @@ Images supplied in this conversation are stored in public/images/big-billion-day
 ## Checks
 
 Run npm test for payment API tests and npm run build for the production bundle. npm run preview serves the production frontend with the local API configuration. Automated checks use provider mocks and do not charge money.
+
+Run `npm run check:payments` to diagnose the local payment configuration, or `npm run check:payments -- --file .env.vercel --vercel` to check a prepared Vercel environment file. These checks never contact providers or print credentials. See [the local / Vercel error fixes](./CASHFREE_SETUP.md#fix-the-reported-local--vercel-errors) for live-mode HTTPS, Redis, and redeployment requirements.
 
 The stack uses React 19, React Router, Vite, Lucide icons, custom CSS and Node built-in APIs. Production order persistence requires a private Upstash Redis database. Payment setup does not add courier fulfilment, inventory reservation, refunds, or a merchant operations dashboard.
