@@ -6,3 +6,4 @@ dist/
 reference.js
 .data/
 .checks/
+.vercel/

@@ -307,6 +307,7 @@ test('order creation stores delivery details first, uses provider idempotency an
   assert.equal(payload.order_amount, 556);
   assert.equal(payload.customer_details.customer_phone, body.customer.phone);
   assert.equal(payload.cart_details.customer_shipping_address.address_1, body.address.line1);
+  assert.equal(Object.hasOwn(payload.cart_details, 'shipping_charge'), false, 'Cashfree rejects an explicit zero shipping charge; free delivery must omit this optional field.');
   assert.equal(payload.order_meta.return_url, `https://shop.example/payment-status?order_id=${first.body.orderId}`);
   assert.equal(payload.order_meta.notify_url, 'https://shop.example/api/checkout/webhook');
   assert.equal(provider.calls[0].options.headers['x-idempotency-key'], body.idempotencyKey);

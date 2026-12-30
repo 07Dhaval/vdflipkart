@@ -264,7 +264,7 @@ export function createCheckoutHandler({ env = process.env, fetchImpl = fetch, ca
           customer_details: customerDetails, order_meta: orderMeta,
           order_note: `Store order ${orderId}`,
           cart_details: {
-            shipping_charge: order.shipping,
+            ...(order.shipping > 0 ? { shipping_charge: order.shipping } : {}),
             customer_shipping_address: { full_name: order.customer.name, country: 'India', city: order.address.city, state: order.address.state, pincode: order.address.pincode, address_1: order.address.line1, address_2: order.address.line2 },
             cart_items: order.items.map(item => ({ item_id: item.id, item_name: item.title.slice(0, 100), item_discounted_unit_price: item.price, item_currency: 'INR', item_quantity: item.quantity })),
           },
