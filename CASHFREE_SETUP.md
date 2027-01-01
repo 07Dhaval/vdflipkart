@@ -10,6 +10,8 @@ Sandbox mode with a production Secret Key produces `CASHFREE_ENVIRONMENT_MISMATC
 
 Then in **Settings > Environment Variables**, set production Cashfree credentials, `CASHFREE_ENV=production`, `CASHFREE_API_VERSION=2026-01-01`, and `APP_URL=https://vdflipkart.vercel.app`. `.env.vercel.example` is a blank import template. The ignored `.env.vercel` file is only a local preparation file; Vercel does not automatically import it. Update Production and any Preview environment where you intend to accept live payments, then deploy the updated code. Environment changes do not change old deployment URLs. Open the project's current production domain after redeploying. See [Vercel environment variables](https://vercel.com/docs/environment-variables).
 
+Share and test checkout at `https://vdflipkart.vercel.app/checkout`, including any `?product=...` selection. The retired deployment `vdflipkart-548i0jve8-vd07.vercel.app` retains its original credentials. The Vercel project routing rule **Use current checkout from old deployment** redirects that host's exact `/checkout` page to the production domain with HTTP 307 and preserves the product query. This rule is managed in Vercel, separately from `vercel.json`.
+
 Whitelist that production domain in the Cashfree merchant dashboard and configure `https://vdflipkart.vercel.app/api/checkout/webhook`. Do not copy the local HTTP `APP_URL` into Vercel.
 
 For **local live checkout**, this integration requires a public HTTPS origin (for example, a tunnel to Vite), that exact origin in `APP_URL`, and durable Redis credentials. Restart Vite after updating `.env`; its configuration allowlists only the exact HTTPS `APP_URL` hostname for the tunnel. Open checkout through that HTTPS origin, whitelist it with Cashfree, and register its webhook URL. A live checkout on `http://localhost:5173` is intentionally unavailable, although its public order summary can still load. To develop directly on localhost with payments, use separate Sandbox keys and `CASHFREE_ENV=sandbox`. See [Cashfree's integration guide](https://www.cashfree.com/blog/payment-gateway-integration-react-node-js/).
@@ -22,6 +24,15 @@ npm run check:payments -- --file .env.vercel --vercel
 ```
 
 On Windows PowerShell, use `npm.cmd` if execution policy blocks `npm.ps1`. A blocked check exits with a nonzero status and explains the missing setting. A ready check validates configuration only; it does not prove provider authentication, Redis connectivity, domain approval, or a completed payment. After deployment, `/api/checkout/config` should report `enabled: true` and `mode: "production"`.
+
+To verify whether Cashfree accepts the configured key pair, explicitly enable the credential check:
+
+```sh
+npm run check:payments -- --verify-credentials
+npm run check:payments -- --file .env.vercel --vercel --verify-credentials
+```
+
+This option sends one authenticated GET request for a random, unused order reference to the selected Cashfree environment. It creates no order or payment, refuses redirects, times out after 15 seconds, and never prints credentials or raw provider responses. Authentication is verified only when Cashfree returns `404` with `code: "order_not_found"`; unexpected responses fail the check. Credential verification runs independently of website URL and storage readiness, so a verified key pair can still leave checkout blocked with a nonzero exit status. Redis connectivity, domain approval, and payment completion require separate verification.
 
 If credentials were previously committed in `.env.example`, removing them from the current file does not remove Git history. Rotate those keys in Cashfree, replace them in private local/Vercel settings, and redeploy. Never paste secrets into a chat or support ticket.
 
